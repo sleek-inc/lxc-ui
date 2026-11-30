@@ -25,3 +25,6 @@
 .lx-meter--full::-webkit-progress-value{background:var(--warn)}
 .lx-meter--full::-moz-progress-bar{background:var(--warn)}
 .lx-table tr[data-current]{background:var(--surface-sunk)}
+/* bundle.css styles quiet buttons as .lx-btn--quiet only, which loses to
+   .lx a.lx-btn when the quiet button is a link such as Cancel. */
+.lx a.lx-btn--quiet{color:var(--ink-muted);background:none;border-color:transparent}
