@@ -1,0 +1,16 @@
+{{define "content"}}<div class="lx-head"><h1>Launch instance</h1></div>
+{{template "notice" .}}
+<form class="lx-form" method="post" action="{{.Base}}/instances/new" data-launch data-project="{{.Project}}" data-free-memory="{{.FreeMemory}}" data-free-slots="{{.FreeSlots}}" data-taken="{{.Taken}}">
+  {{template "csrf" .}}
+  <label><span class="lx-label">Name</span>
+    <input class="lx-input" name="name" value="{{.Name}}" required maxlength="31" pattern="[a-z]([a-z0-9\-]{0,29}[a-z0-9])?" autocomplete="off" spellcheck="false" autocapitalize="none"{{if .NameError}} aria-invalid="true" aria-describedby="name-error"{{end}}>
+    {{- if .NameError}}<p class="lx-help lx-help--error" id="name-error">{{.NameError}}</p>{{end}}</label>
+  <label><span class="lx-label">Image</span>
+    <select class="lx-input" name="image">{{range .Images}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  <label><span class="lx-label">Memory limit</span>
+    <select class="lx-input" name="memory"{{if .MemoryError}} aria-invalid="true" aria-describedby="memory-error"{{end}}>{{range .Memory}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+    {{- if .MemoryError}}<p class="lx-help lx-help--error" id="memory-error">{{.MemoryError}}</p>{{end}}</label>
+  <p class="lx-help" id="launch-help">{{.Help}}</p>
+  <div id="launch-cmd">{{template "cmd" .Command}}</div>
+  <div class="lx-filter"><button class="lx-btn lx-btn--primary" type="submit"{{if not .CanLaunch}} disabled{{end}}>Launch instance</button><a class="lx-btn lx-btn--quiet" href="{{.Base}}/instances">Cancel</a></div>
+</form>{{end}}

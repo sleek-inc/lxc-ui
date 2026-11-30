@@ -1,0 +1,7 @@
+{{define "content"}}<div class="lx-head"><h1>{{.Heading}}</h1></div>
+{{template "notice" .}}
+{{if .EmptyTitle}}<div class="lx-empty">
+  <h2>{{.EmptyTitle}}</h2>
+  <p>{{.EmptyText}}</p>
+  <a class="lx-btn" href="{{.Base}}/instances">Go to instances</a>
+</div>{{end}}{{end}}

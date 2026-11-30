@@ -31,6 +31,8 @@ type Tenant interface {
 	Delete(ctx context.Context, name string) error
 	Snapshot(ctx context.Context, name, snapshot string) error
 	Limits(ctx context.Context) (limits.Limits, error)
+	// ProjectConfig is the project's own config: its limits and policy.
+	ProjectConfig(ctx context.Context) (map[string]string, error)
 }
 
 // Connector hands out the Tenant for a project.
@@ -116,12 +118,23 @@ func (c *ProjectClient) Snapshot(ctx context.Context, name, snapshot string) err
 	return c.api.CreateSnapshot(ctx, c.project, name, snapshot)
 }
 
-func (c *ProjectClient) Limits(ctx context.Context) (limits.Limits, error) {
+func (c *ProjectClient) ProjectConfig(ctx context.Context) (map[string]string, error) {
 	p, err := c.api.Project(ctx, c.project)
+	if err != nil {
+		return nil, err
+	}
+	if p.Config == nil {
+		p.Config = map[string]string{}
+	}
+	return p.Config, nil
+}
+
+func (c *ProjectClient) Limits(ctx context.Context) (limits.Limits, error) {
+	cfg, err := c.ProjectConfig(ctx)
 	if err != nil {
 		return limits.Limits{}, err
 	}
-	return limits.FromProjectConfig(p.Config)
+	return limits.FromProjectConfig(cfg)
 }
 
 // Usage adds up what a list of instances holds against the project limits.

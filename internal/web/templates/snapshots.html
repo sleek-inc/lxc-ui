@@ -1,0 +1,19 @@
+{{define "content"}}{{template "instance-head" .}}
+{{if .Rows}}{{template "filter" .}}
+<form class="lx-filter" method="post" action="{{.Self}}">{{template "csrf" .}}<button class="lx-btn" type="submit">Create snapshot</button></form>
+<div class="lx-table-wrap"><table class="lx-table">
+  <thead><tr><th>Name</th><th>Created</th><th class="lx-num">Size</th></tr></thead>
+  <tbody>
+  {{- range .Rows}}
+    <tr><td><button class="lx-copy" type="button">{{.Name}}</button></td><td>{{template "when" .Created}}</td><td class="lx-num">{{.Size}}</td></tr>
+  {{- end}}
+  </tbody></table></div>
+{{template "cmd" .Command}}
+{{else if .Query}}{{template "filter" .}}
+{{template "filtered-empty" .}}
+{{else}}<div class="lx-empty">
+  <h2>No snapshots of {{.Name}}</h2>
+  <p>A snapshot is a point-in-time copy of this instance's disk. Take one before a risky change so you can roll back.</p>
+  <form method="post" action="{{.Self}}">{{template "csrf" .}}<button class="lx-btn" type="submit">Create snapshot</button></form>
+  {{template "cmd" .Command}}
+</div>{{end}}{{end}}

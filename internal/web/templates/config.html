@@ -1,0 +1,5 @@
+{{define "content"}}{{template "instance-head" .}}
+<dl class="lx-props">
+  {{- range .Props}}<dt>{{.Key}}</dt><dd>{{.Value}}</dd>{{end -}}
+</dl>
+{{template "cmd" .Command}}{{end}}

@@ -1,0 +1,11 @@
+{{define "content"}}<div class="lx-head"><h1>Limits</h1></div>
+{{template "notice" .}}
+<div class="lx-usage">
+  {{- range .Usage}}
+  <div><span><b>{{.Label}}</b>{{.Text}}</span>{{if .Max}}<progress class="lx-meter{{if .Full}} lx-meter--full{{end}}" max="{{.Max}}" value="{{.Value}}" aria-label="{{.Label}}: {{.Text}}">{{.Text}}</progress>{{end}}</div>
+  {{- end}}
+</div>
+<dl class="lx-props">
+  {{- range .Props}}<dt>{{.Key}}</dt><dd>{{.Value}}</dd>{{end -}}
+</dl>
+{{template "cmd" .Command}}{{end}}

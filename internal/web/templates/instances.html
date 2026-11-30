@@ -1,0 +1,19 @@
+{{define "content"}}<div class="lx-head"><h1>Instances</h1><span class="lx-count">{{.Count}}</span>
+  <div class="lx-head-actions">{{template "launch-button" .}}</div></div>
+{{template "notice" .}}
+{{if .Rows}}{{template "filter" .}}
+<div class="lx-table-wrap"><table class="lx-table">
+  <thead><tr><th>Name</th><th>State</th><th>Image</th><th class="lx-num">CPU</th><th class="lx-num">Memory</th><th>IPv4</th><th>Created</th></tr></thead>
+  <tbody>
+  {{- range .Rows}}
+    <tr><td><a class="lx-name" href="{{.Href}}">{{.Name}}</a></td><td>{{template "status" .Status}}</td><td>{{.Image}}</td><td class="lx-num">{{.CPU}}</td><td class="lx-num">{{.Memory}}</td><td>{{range .IPv4}}<button class="lx-copy" type="button">{{.}}</button>{{end}}</td><td>{{template "when" .Created}}</td></tr>
+  {{- end}}
+  </tbody></table></div>
+{{else if .Query}}{{template "filter" .}}
+{{template "filtered-empty" .}}
+{{else}}<div class="lx-empty">
+  <h2>No instances in project {{.Project}}</h2>
+  <p>An instance is a container with its own disk, address and uid range. Launch one from an image to get started.</p>
+  {{template "launch-button" .}}
+  {{template "cmd" .Command}}
+</div>{{end}}{{end}}

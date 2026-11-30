@@ -1,0 +1,27 @@
+/* lxc-ui additions to the LXC UI design system.
+   bundle.css is the design system's stylesheet, copied byte for byte. It has
+   no classes for forms, usage meters or a plain-text project name, which the
+   app screens need. These rules come from the blueprint's screen mock, use
+   only design system tokens, and keep the lx- prefix. Nothing here needs
+   JavaScript and nothing is set through a style attribute. */
+[hidden]{display:none!important}
+.lx-topbar{overflow-x:auto}
+.lx-topbar-end{white-space:nowrap}
+@media (max-width:640px){.lx-topbar-end{display:none}}
+.lx-page>*{min-width:0}
+.lx-scope-name{align-self:center;font:500 13px/20px var(--font-mono);color:var(--ink)}
+.lx-form{display:grid;gap:var(--space-4);max-width:30rem}
+.lx-form label{display:grid;gap:var(--space-1)}
+.lx-help{margin:0;font-size:13px;color:var(--ink-muted)}
+.lx-help--error{color:var(--danger)}
+.lx-usage{display:grid;gap:var(--space-4);max-width:34rem}
+.lx-usage div{display:grid;gap:var(--space-1)}
+.lx-usage span{display:flex;justify-content:space-between;gap:var(--space-3);font:400 13px/20px var(--font-mono)}
+.lx-usage b{font-weight:600}
+.lx-meter{display:block;width:100%;height:8px;appearance:none;-webkit-appearance:none;background:var(--surface-sunk);border:1px solid var(--border-strong);border-radius:var(--radius-sm);overflow:hidden}
+.lx-meter::-webkit-progress-bar{background:var(--surface-sunk)}
+.lx-meter::-webkit-progress-value{background:var(--accent)}
+.lx-meter::-moz-progress-bar{background:var(--accent)}
+.lx-meter--full::-webkit-progress-value{background:var(--warn)}
+.lx-meter--full::-moz-progress-bar{background:var(--warn)}
+.lx-table tr[data-current]{background:var(--surface-sunk)}

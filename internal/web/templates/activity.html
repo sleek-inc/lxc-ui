@@ -1,0 +1,11 @@
+{{define "content"}}<div class="lx-head"><h1>Activity</h1><span class="lx-count">{{.Count}}</span></div>
+{{template "notice" .}}
+{{if .Rows}}{{template "filter" .}}
+{{template "activity-table" .Rows}}
+{{else if .Query}}{{template "filter" .}}
+{{template "filtered-empty" .}}
+{{else}}<div class="lx-empty">
+  <h2>No activity in project {{.Project}}</h2>
+  <p>Every launch, start, stop, snapshot and delete in this project is recorded here with who did it.</p>
+  <a class="lx-btn" href="{{.Base}}/instances">Go to instances</a>
+</div>{{end}}{{end}}

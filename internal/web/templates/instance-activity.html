@@ -1,0 +1,9 @@
+{{define "content"}}{{template "instance-head" .}}
+{{if .Rows}}{{template "filter" .}}
+{{template "activity-table" .Rows}}
+{{else if .Query}}{{template "filter" .}}
+{{template "filtered-empty" .}}
+{{else}}<div class="lx-empty">
+  <h2>No activity for {{.Name}}</h2>
+  <p>Every change to this instance is recorded here with who made it.</p>
+</div>{{end}}{{end}}

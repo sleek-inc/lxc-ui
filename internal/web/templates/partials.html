@@ -1,0 +1,41 @@
+{{define "notice"}}{{with .Notice}}<div class="lx-callout{{if .Kind}} lx-callout--{{.Kind}}{{end}}"><p>{{.Text}}</p></div>{{end}}{{end}}
+
+{{define "status"}}<span class="lx-status{{if .Modifier}} lx-status--{{.Modifier}}{{end}}">{{.Word}}</span>{{end}}
+
+{{define "when"}}{{if .Text}}<time datetime="{{.ISO}}" title="{{.Exact}}">{{.Text}}</time>{{end}}{{end}}
+
+{{define "cmd"}}<div class="lx-cmd"><code>{{.}}</code><button class="lx-btn lx-btn--quiet" type="button" data-copy-code hidden>Copy</button></div>{{end}}
+
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+
+{{define "filter"}}<form class="lx-filter" method="get" action="{{.Self}}" role="search">
+  <input class="lx-input" type="search" name="q" value="{{.Query}}" placeholder="Filter {{.Noun}}" aria-label="Filter {{.Noun}}" autocomplete="off" spellcheck="false" data-filter>
+  <button class="lx-btn" type="submit">Filter</button>
+  {{- if .Query}}<a class="lx-btn lx-btn--quiet" href="{{.Self}}">Clear filter</a>{{end}}
+</form>{{end}}
+
+{{define "filtered-empty"}}<div class="lx-empty">
+  <h2>No {{.Noun}} match “{{.Query}}”</h2>
+  <p>The filter hides every row. Clear it to see all {{.Noun}} again.</p>
+  <a class="lx-btn" href="{{.Self}}">Clear filter</a>
+</div>{{end}}
+
+{{define "launch-button"}}{{if .CanLaunch}}<a class="lx-btn lx-btn--primary" href="{{.Base}}/instances/new" data-create>Launch instance</a>{{else}}<button class="lx-btn lx-btn--primary" type="button" disabled>Launch instance</button>{{end}}{{end}}
+
+{{define "instance-head"}}<div class="lx-head"><h1>{{.Name}}</h1>{{template "status" .Status}}
+  <form class="lx-head-actions" method="post" action="{{.Here}}">{{template "csrf" .}}
+    {{- if .Running}}<button class="lx-btn" type="submit" name="do" value="restart">Restart</button><button class="lx-btn lx-btn--primary" type="submit" name="do" value="stop">Stop</button>
+    {{- else}}<button class="lx-btn lx-btn--primary" type="submit" name="do" value="start">Start</button>{{end -}}
+  </form></div>
+{{template "notice" .}}
+<nav class="lx-tabs" aria-label="Instance sections">
+  {{- range .Tabs}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>{{end -}}
+</nav>{{end}}
+
+{{define "activity-table"}}<div class="lx-table-wrap"><table class="lx-table">
+  <thead><tr><th>When</th><th>Action</th><th>Instance</th><th>By</th></tr></thead>
+  <tbody>
+  {{- range .}}
+    <tr><td>{{template "when" .When}}</td><td>{{.Action}}{{if .Failed}}<span class="lx-sub">{{.Failed}}</span>{{end}}</td><td>{{if .Href}}<a class="lx-name" href="{{.Href}}">{{.Instance}}</a>{{else}}{{.Instance}}{{end}}</td><td>{{.By}}</td></tr>
+  {{- end}}
+  </tbody></table></div>{{end}}
