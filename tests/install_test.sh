@@ -1,0 +1,595 @@
+#!/usr/bin/env bash
+#
+# Tests for install.sh. They need no root and change nothing outside a
+# scratch directory.
+#
+#   bash tests/install_test.sh
+#
+# install.sh is sourced, not run: its last line only calls main when the file
+# is executed. Each test then points ROOT at a scratch tree, replaces the few
+# wrappers that need root (is_root, cgroup_fs, own, have), and puts stand-in
+# commands (apt-get, incus, systemctl, curl, …) first on PATH. The stand-ins
+# record every call, so a test can say what the installer did and in what
+# order. What this proves is the installer's own logic. It does not prove
+# that apt, Incus, systemd, nftables or Cloudflare behave as the stand-ins do.
+#
+# shellcheck disable=SC2016  # single-quoted $(…) and ${…} here are test data, meant literally
+# shellcheck disable=SC2329  # the functions in load() replace install.sh's wrappers
+set -uo pipefail
+cd "$(dirname "$0")/.."
+REPO="${PWD}"
+TOKEN="cf-test-token-do-not-leak-0123456789"
+SB=""
+# Results are appended to a file so that checks made inside subshells count.
+RESULTS="$(mktemp)"
+trap 'rm -f "${RESULTS}"' EXIT
+
+# ---- a scratch machine ----------------------------------------------------
+
+shim() { # shim NAME <<'EOF' … EOF
+	cat >"${SB}/bin/$1"
+	chmod +x "${SB}/bin/$1"
+}
+
+make_release() { # the fake release, built from the real kit/ and deploy/
+	local rel="${SB}/release"
+	rm -rf "${rel}"
+	mkdir -p "${rel}"
+	printf '#!/bin/sh\necho lxc-ui stand-in\n' >"${rel}/lxc-ui_linux_amd64"
+	cat >"${rel}/lxc-uictl_linux_amd64" <<'UICTL'
+#!/usr/bin/env bash
+# Stand-in for lxc-uictl: records the call and leaves the files the real one would.
+set -euo pipefail
+echo "lxc-uictl $*" >>"${LXCUI_SB}/calls.log"
+root="${LXCUI_SB}/root"
+case "$1 ${2:-}" in
+"setup pin") echo PINNED >"${root}/etc/lxc-ui/incus-server.crt" ;;
+"setup map") [[ -e "${root}/etc/lxc-ui/tenants.map" ]] || : >"${root}/etc/lxc-ui/tenants.map" ;;
+"setup host") printf '%s\n' "$*" >"${root}/etc/lxc-ui/host.json" ;;
+"setup kit") mkdir -p "${root}/home/admin/.claude/commands" && cp "${root}/usr/local/share/lxc-ui/kit/commands/"*.md "${root}/home/admin/.claude/commands/" ;;
+"edge apply")
+	[[ -n "${CLOUDFLARE_API_TOKEN:-}" ]] || { echo "no token in the environment" >&2; exit 2; }
+	echo "edge-apply-had-token" >>"${LXCUI_SB}/calls.log"
+	printf '{\n  "hostname": "%s"\n}\n' "$4" >"${root}/etc/lxc-ui/config.json"
+	echo "tunnel: stand-in" >"${root}/etc/cloudflared/config.yml"
+	;;
+"verify ") exit "$(cat "${LXCUI_SB}/state/verify-exit")" ;;
+esac
+UICTL
+	(cd "${REPO}" && tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2020-01-01 00:00:00Z' -cf - kit deploy | gzip -n >"${rel}/lxc-ui-kit.tar.gz")
+	{
+		(cd "${rel}" && sha256sum lxc-ui_linux_amd64 lxc-uictl_linux_amd64 lxc-ui-kit.tar.gz)
+		(cd "${REPO}" && find kit deploy -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+	} >"${rel}/SHA256SUMS"
+	printf '4EFC590696CB15B87C73A3AD82CC8797C838DCFD\n' >"${rel}/key.asc"
+	printf 'CC94B39C77AE7342A68B89628A682D308D4E5E73\n' >"${rel}/cloudflare-main.gpg"
+}
+
+sandbox() {
+	SB="$(mktemp -d)"
+	export LXCUI_SB="${SB}"
+	mkdir -p "${SB}/bin" "${SB}/state" "${SB}/root/run/systemd/system" "${SB}/root/etc/apt/sources.list.d" "${SB}/root/etc/apt/keyrings" \
+		"${SB}/root/usr/share/keyrings" "${SB}/root/etc/ssl/certs" "${SB}/root/sys/fs/cgroup" "${SB}/root/home/admin"
+	: >"${SB}/calls.log"
+	: >"${SB}/root/etc/subuid"
+	: >"${SB}/root/etc/subgid"
+	: >"${SB}/root/etc/ssl/certs/ca-certificates.crt"
+	printf 'ID=debian\nVERSION_CODENAME=trixie\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n' >"${SB}/root/etc/os-release"
+	printf 'admin\n' >"${SB}/state/users"
+	printf '' >"${SB}/state/pools"
+	printf '' >"${SB}/state/https"
+	printf '0\n' >"${SB}/state/verify-exit"
+	printf 'none\n' >"${SB}/state/incus-candidate"
+	make_release
+
+	shim curl <<'S'
+#!/usr/bin/env bash
+# Serves the fake release and the two signing keys; refuses anything else.
+out="" url=""
+while (($#)); do
+	case "$1" in
+	--output) out="$2"; shift ;;
+	--proto | --proto-redir | --retry | --max-time) shift ;;
+	http*) url="$1" ;;
+	esac
+	shift
+done
+echo "curl ${url}" >>"${LXCUI_SB}/calls.log"
+case "${url}" in https://*) ;; *) echo "not https: ${url}" >&2; exit 1 ;; esac
+src="${LXCUI_SB}/release/$(basename "${url}")"
+[[ -f "${src}" ]] || { echo "404 ${url}" >&2; exit 22; }
+cp "${src}" "${out}"
+S
+	shim apt-get <<'S'
+#!/usr/bin/env bash
+echo "apt-get $*" >>"${LXCUI_SB}/calls.log"
+if [[ "$1" == install ]]; then
+	for p in "$@"; do
+		case "${p}" in incus | cloudflared | gnupg | nftables) touch "${LXCUI_SB}/state/have-${p}" ;; esac
+	done
+fi
+S
+	shim apt-cache <<'S'
+#!/usr/bin/env bash
+if [[ "$(cat "${LXCUI_SB}/state/incus-candidate")" == none ]]; then echo "  Candidate: (none)"; else echo "  Candidate: 6.0.4-2"; fi
+S
+	shim systemctl <<'S'
+#!/usr/bin/env bash
+echo "systemctl $*" >>"${LXCUI_SB}/calls.log"
+[[ "$1" == is-enabled ]] && exit 1
+exit 0
+S
+	shim incus <<'S'
+#!/usr/bin/env bash
+echo "incus $*" >>"${LXCUI_SB}/calls.log"
+st="${LXCUI_SB}/state"
+case "$*" in
+"version") echo "Client version: 6.0.4" ;;
+"admin waitready"*) ;;
+"storage list --format csv") cat "${st}/pools" ;;
+"admin init --preseed") cat >"${st}/preseed.yaml"; echo "default,dir" >"${st}/pools"; echo "127.0.0.1:8443" >"${st}/https" ;;
+"storage show default") grep -q '^default,' "${st}/pools" ;;
+"config get core.https_address") cat "${st}/https" ;;
+"config set core.https_address "*) echo "$4" >"${st}/https" ;;
+*) echo "unexpected incus call: $*" >&2; exit 1 ;;
+esac
+S
+	shim nft <<'S'
+#!/usr/bin/env bash
+echo "nft $1 $2" >>"${LXCUI_SB}/calls.log"
+cp "$3" "${LXCUI_SB}/state/last-firewall"
+S
+	shim useradd <<'S'
+#!/usr/bin/env bash
+echo "useradd $*" >>"${LXCUI_SB}/calls.log"
+echo "${@: -1}" >>"${LXCUI_SB}/state/users"
+S
+	shim getent <<'S'
+#!/usr/bin/env bash
+grep -qx "$2" "${LXCUI_SB}/state/users" || exit 2
+echo "$2:x:1000:1000::/home/$2:/bin/bash"
+S
+	shim id <<'S'
+#!/usr/bin/env bash
+case "$1" in -u) echo 0 ;; -gn) echo "$2" ;; esac
+S
+	shim ss <<'S'
+#!/usr/bin/env bash
+cat "${LXCUI_SB}/state/ss" 2>/dev/null || printf 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=700,fd=3))\nLISTEN 0 128 [::]:22 [::]:* users:(("sshd",pid=700,fd=4))\nLISTEN 0 4096 127.0.0.53%%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=500,fd=15))\n'
+S
+	shim sshd <<'S'
+#!/usr/bin/env bash
+printf 'port 22\naddressfamily any\n'
+S
+	shim gpg <<'S'
+#!/usr/bin/env bash
+# The stand-in key files hold their own fingerprint as text.
+file="${@: -1}"
+printf 'pub:-:4096:1:AAAA:1700000000:::-:::scESC::::::23::0:\nfpr:::::::::%s:\nuid:-::::1700000000::X::Packaging::::::::::0:\nsub:-:4096:1:BBBB:1700000000::::::e::::::23:\nfpr:::::::::0000000000000000000000000000000000000000:\n' "$(cat "${file}")"
+S
+	shim dpkg <<'S'
+#!/usr/bin/env bash
+echo amd64
+S
+	shim uname <<'S'
+#!/usr/bin/env bash
+cat "${LXCUI_SB}/state/machine" 2>/dev/null || echo x86_64
+S
+}
+
+# load: source the installer inside the current (sub)shell and aim it at the
+# scratch machine.
+load() {
+	# shellcheck disable=SC1091  # checked on its own; see the CI workflow
+	source "${REPO}/install.sh"
+	set +e # the tests decide what a failure is
+	ROOT="${SB}/root"
+	PATH="${SB}/bin:${PATH}"
+	is_root() { return 0; }
+	cgroup_fs() { cat "${SB}/state/cgroup" 2>/dev/null || echo cgroup2fs; }
+	own() { echo "chown $*" >>"${SB}/calls.log"; }
+	have() {
+		case "$1" in
+		incus | cloudflared | gpg | nft) [[ -e "${SB}/state/have-${1/gpg/gnupg}" || -e "${SB}/state/have-${1/nft/nftables}" || -e "${SB}/state/have-$1" ]] ;;
+		*) command -v "$1" >/dev/null 2>&1 ;;
+		esac
+	}
+}
+
+# install_run: one whole installer run in a subshell, detached from any
+# terminal so that a missing answer fails instead of waiting for a person.
+install_run() {
+	(
+		load
+		set -e
+		main
+	) >"${SB}/out.log" 2>&1 </dev/null
+}
+
+calls() { grep -c -- "$1" "${SB}/calls.log" || true; }
+
+# ---- assertions -----------------------------------------------------------
+
+check() { # check DESCRIPTION COMMAND…
+	local what="$1"
+	shift
+	if "$@" >/dev/null 2>&1; then
+		echo P >>"${RESULTS}"
+	else
+		echo F >>"${RESULTS}"
+		printf '    FAIL  %s\n' "${what}"
+	fi
+}
+is() { [[ "$1" == "$2" ]]; }
+has() { grep -qF -- "$2" "$1"; }
+lacks() { ! grep -qF -- "$2" "$1"; }
+section() { printf '  %s\n' "$1"; }
+
+# ---- tests ----------------------------------------------------------------
+
+test_structure() {
+	section "the script is pinned and cannot run half-downloaded"
+	local tag last
+	tag="$(sed -n 's/^LXCUI_TAG="\(.*\)"$/\1/p' install.sh)"
+	check "LXCUI_TAG is a release tag" grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"${tag}"
+	check "the usage line names the same tag" has install.sh "raw.githubusercontent.com/sleek-inc/lxc-ui/${tag}/install.sh | sudo bash"
+	check "the README names the same tag" has README.md "raw.githubusercontent.com/sleek-inc/lxc-ui/${tag}/install.sh | sudo bash"
+	check "downloads come from that tag's release" has install.sh 'RELEASE_URL="https://github.com/${LXCUI_REPO}/releases/download/${LXCUI_TAG}"'
+	check "set -euo pipefail" has install.sh 'set -euo pipefail'
+	last="$(grep -v '^[[:space:]]*$' install.sh | tail -n 1)"
+	check "the last line is the only call to main" grep -q 'then main "\$@"; fi$' <<<"${last}"
+	check "main is called exactly once" is "$(grep -c 'main "\$@"' install.sh)" 1
+	check "nothing but definitions before the last line" is "$(grep -cE '^(phase_[a-z]+|main|download_release|cleanup)( |$)' install.sh)" 0
+	check "no eval" lacks install.sh 'eval '
+	check "no shell tracing, which would print the token" lacks install.sh 'set -x'
+	# The only pipe into a shell outside the header comment is the usage
+	# hint printed when the script is not run as root.
+	check "the script pipes nothing into a shell" is "$(grep -v '^#' install.sh | grep -v 'is_root || die' | grep -cE '\|[[:space:]]*(sudo[[:space:]]+)?(ba)?sh([[:space:]]|"|$)' || true)" 0
+	check "the token is never printed" is "$(grep -cE '(echo|printf|note|ok|did|die)[^|]*\$\{?CLOUDFLARE_API_TOKEN' install.sh || true)" 0
+	check "the token is never a command-line argument" is "$(grep -cE -- '--[a-z-]+[= ]"?\$\{?CLOUDFLARE_API_TOKEN' install.sh || true)" 0
+	check "downloads are https only" has install.sh "--proto '=https' --proto-redir '=https'"
+	local order
+	order="$(sed -n '/^main() {/,/^}/p' install.sh | grep -o 'phase_[a-z]*' | paste -sd' ' -)"
+	check "seven phases in the blueprint's order" is "${order}" "phase_preflight phase_packages phase_engine phase_app phase_edge phase_kit phase_verify"
+	check "both package keys are pinned by fingerprint" is "$(grep -cE '^(ZABBLY|CLOUDFLARE)_FPR="[0-9A-F]{40}"$' install.sh)" 2
+}
+
+test_helpers() {
+	section "helpers"
+	sandbox
+	(
+		load
+		check "x86_64 is amd64" is "$(arch_of x86_64)" amd64
+		check "aarch64 is arm64" is "$(arch_of aarch64)" arm64
+		check "an unknown architecture is refused" bash -c '! { '"$(declare -f arch_of)"'; arch_of riscv64; }'
+		for h in lxc.example.com a.b.co x-1.example.org; do check "hostname ${h}" valid_hostname "${h}"; done
+		for h in "" localhost LXC.example.com https://lxc.example.com "lxc.example.com;id" "lxc .example.com" -a.example.com lxc.example.com/ 'lxc.example.com$(id)'; do
+			check "hostname '${h}' is refused" bash -c "$(declare -f valid_hostname)"'; ! valid_hostname "$1"' _ "${h}"
+		done
+		check "an email" valid_email "first.last+tag@example.com"
+		for e in "" alice "alice@" "@example.com" "alice@example" "a b@example.com" 'alice@example.com;id' '$(id)@example.com'; do
+			check "email '${e}' is refused" bash -c "$(declare -f valid_email)"'; ! valid_email "$1"' _ "${e}"
+		done
+
+		f="${SB}/subuid"
+		check "no subuid file: free" is "$(subid_state "${SB}/missing")" absent
+		printf 'admin:100000:65536\n' >"${f}"
+		check "only ordinary users: free" is "$(subid_state "${f}")" absent
+		printf 'admin:100000:65536\nroot:1000000:1000000000\n' >"${f}"
+		check "root has the full range" is "$(subid_state "${f}")" present
+		printf 'root:100000:65536\n' >"${f}"
+		check "root has only 65536 ids" is "$(subid_state "${f}")" small
+		printf 'admin:100000:65536\nbuilder:1000000:65536\n' >"${f}"
+		check "another account sits in the range" is "$(subid_state "${f}")" taken
+		printf '# comment\n\nadmin:100000:65536\nfar:2000000000:65536\n' >"${f}"
+		check "comments, blanks and far-away ranges are fine" is "$(subid_state "${f}")" absent
+
+		ss_out='LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=1,fd=3))
+LISTEN 0 128 [::]:2222 [::]:* users:(("sshd",pid=1,fd=4))
+LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=2,fd=6))'
+		check "ports from ss, sshd -T and SSH_CONNECTION, deduplicated" is "$(ssh_ports_from 'port 22' '203.0.113.5 50000 192.0.2.1 2222' <<<"${ss_out}")" "22, 2222"
+		check "no SSH server: nothing" is "$(ssh_ports_from '' '' <<<'LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=2,fd=6))')" ""
+		check "a hostile sshd -T value is dropped" is "$(ssh_ports_from 'port 22; reboot' '' <<<'')" ""
+
+		render_firewall "${REPO}/deploy/firewall.nft.in" "22, 2222" >"${SB}/fw"
+		check "firewall keeps the SSH ports" has "${SB}/fw" 'tcp dport { 22, 2222 } accept'
+		check "firewall drops by default" has "${SB}/fw" 'policy drop;'
+		check "no placeholder left" lacks "${SB}/fw" '@SSH_PORTS@ }'
+		render_firewall "${REPO}/deploy/firewall.nft.in" "" >"${SB}/fw"
+		check "without SSH there is no SSH rule and no empty set" lacks "${SB}/fw" 'tcp dport {  }'
+		check "without SSH the table still drops" has "${SB}/fw" 'policy drop;'
+
+		check "os-release ID" is "$(os_field ID)" debian
+		check "os-release codename" is "$(os_field VERSION_CODENAME)" trixie
+		printf 'ID="ubuntu"\nVERSION_CODENAME=noble\nEVIL=$(touch %s/pwned)\n' "${SB}" >"${ROOT}/etc/os-release"
+		check "quoted os-release value" is "$(os_field ID)" ubuntu
+		check "os-release is read, never executed" test ! -e "${SB}/pwned"
+
+		check "the embedded preseed is deploy/incus-preseed.yaml" is "$(preseed_yaml)" "$(grep -v '^#' "${REPO}/deploy/incus-preseed.yaml")"
+	)
+	rm -rf "${SB}"
+}
+
+test_key_pinning() {
+	section "package signing keys are pinned"
+	sandbox
+	(
+		load
+		touch "${SB}/state/have-gnupg"
+		(install_key https://pkgs.zabbly.com/key.asc "${ZABBLY_FPR}" "${ROOT}/etc/apt/keyrings/zabbly.asc") >/dev/null 2>&1
+		check "the pinned key is installed" test -s "${ROOT}/etc/apt/keyrings/zabbly.asc"
+		rm -f "${ROOT}/etc/apt/keyrings/zabbly.asc"
+		printf 'DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF\n' >"${SB}/release/key.asc"
+		(install_key https://pkgs.zabbly.com/key.asc "${ZABBLY_FPR}" "${ROOT}/etc/apt/keyrings/zabbly.asc") >"${SB}/out.log" 2>&1
+		check "another key stops the install" is "$?" 1
+		check "and says which fingerprint it saw" has "${SB}/out.log" "DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF', not the pinned ${ZABBLY_FPR}"
+		check "and the key is not kept" test ! -e "${ROOT}/etc/apt/keyrings/zabbly.asc"
+		rm -f "${SB}/release/key.asc"
+		(install_key https://pkgs.zabbly.com/key.asc "${ZABBLY_FPR}" "${ROOT}/etc/apt/keyrings/zabbly.asc") >/dev/null 2>&1
+		check "a failed download stops the install" is "$?" 1
+	)
+	rm -rf "${SB}"
+}
+
+# retar: rebuild the kit archive from a directory, keeping the manifest.
+retar() { (cd "$1" && tar -cf - . | gzip -n >"${SB}/release/lxc-ui-kit.tar.gz"); }
+
+test_verify_release() {
+	section "the SHA-256 check"
+	sandbox
+	(
+		load
+		stage() { rm -rf "${SB}/dl" && cp -r "${SB}/release" "${SB}/dl"; }
+		resum() { (cd "${SB}/dl" && sed -i "s/^[0-9a-f]\{64\}  lxc-ui-kit.tar.gz\$/$(sha256sum lxc-ui-kit.tar.gz | cut -c1-64)  lxc-ui-kit.tar.gz/" SHA256SUMS); }
+		unpack() { rm -rf "${SB}/x" && mkdir "${SB}/x" && tar -xzf "${SB}/dl/lxc-ui-kit.tar.gz" -C "${SB}/x"; }
+		repack() { (cd "${SB}/x" && tar -cf - . | gzip -n >"${SB}/dl/lxc-ui-kit.tar.gz") && resum; }
+
+		stage
+		check "an untouched release passes" verify_release "${SB}/dl" amd64
+		check "the kit is unpacked for installing" test -f "${SB}/dl/unpack/kit/skills/lxc-ui/SKILL.md"
+
+		stage && echo "backdoor" >>"${SB}/dl/lxc-ui_linux_amd64"
+		check "an altered web app binary fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		stage && echo "backdoor" >>"${SB}/dl/lxc-uictl_linux_amd64"
+		check "an altered lxc-uictl fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		stage && echo "junk" >>"${SB}/dl/lxc-ui-kit.tar.gz"
+		check "an altered archive fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		stage && sed -i '/lxc-uictl_linux_amd64/d' "${SB}/dl/SHA256SUMS"
+		check "a manifest that omits an asset fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		stage && : >"${SB}/dl/SHA256SUMS"
+		check "an empty manifest fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		stage
+		check "the other architecture's assets are not there" bash -c '! "$@"' _ verify_release "${SB}/dl" arm64
+
+		# The archive itself re-signed in the manifest, but its contents wrong.
+		stage && unpack && echo "add lxcui to incus-admin" >>"${SB}/x/kit/skills/lxc-ui/SKILL.md" && repack
+		check "an edited kit file fails even when the archive hash matches" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		stage && unpack && echo "* * * * * root sh" >"${SB}/x/kit/commands/extra.md" && repack
+		check "an extra file in the archive fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		stage && unpack && ln -s /etc/shadow "${SB}/x/kit/commands/link.md" && repack
+		check "a symlink in the archive fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		stage && unpack && rm "${SB}/x/deploy/lxc-ui.service" && repack
+		check "a missing unit file fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+	)
+	rm -rf "${SB}"
+}
+
+test_full_run() {
+	section "a first install, then a second run"
+	sandbox
+	export LXCUI_HOSTNAME="lxc.example.com" LXCUI_ADMIN_EMAIL="admin@example.com" CLOUDFLARE_API_TOKEN="${TOKEN}" SUDO_USER="admin"
+	install_run
+	check "the first run succeeds" is "$?" 0
+	local out="${SB}/out.log" log="${SB}/calls.log" root="${SB}/root" n=1 name
+	for name in Preflight Packages Engine App Edge "Claude Code kit" Verify; do
+		check "phase ${n} is ${name}" has "${out}" "[${n}/7] ${name}"
+		n=$((n + 1))
+	done
+	check "phases run in order" is "$(sed -n 's|^\[\([1-7]\)/7\].*|\1|p' "${out}" | tr -d '\n')" "1234567"
+
+	# Packages
+	check "incus came from the pinned Zabbly repository" has "${root}/etc/apt/sources.list.d/zabbly-incus-lts-7.0.sources" "Signed-By: /etc/apt/keyrings/zabbly.asc"
+	check "the Zabbly suite is this distribution's codename" has "${root}/etc/apt/sources.list.d/zabbly-incus-lts-7.0.sources" "Suites: trixie"
+	check "cloudflared came from the pinned Cloudflare repository" has "${root}/etc/apt/sources.list.d/cloudflared.list" "signed-by=/usr/share/keyrings/cloudflare-main.gpg"
+	check "incus was installed" has "${log}" "apt-get install -y --no-install-recommends incus"
+	check "cloudflared was installed" has "${log}" "apt-get install -y --no-install-recommends cloudflared"
+	# Engine
+	check "root got a subuid range" has "${root}/etc/subuid" "root:1000000:1000000000"
+	check "root got a subgid range" has "${root}/etc/subgid" "root:1000000:1000000000"
+	check "Incus was initialised from the preseed" is "$(cat "${SB}/state/preseed.yaml")" "$(grep -v '^#' deploy/incus-preseed.yaml)"
+	check "the API is on loopback" is "$(cat "${SB}/state/https")" "127.0.0.1:8443"
+	# App
+	check "user lxcui was created with no shell and no home" has "${log}" "useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin lxcui"
+	check "user cloudflared was created" has "${log}" "--shell /usr/sbin/nologin cloudflared"
+	check "no user was put in a group" lacks "${log}" "usermod"
+	check "useradd adds no supplementary group" is "$(grep -cE 'useradd.*(-G|--groups)' "${log}" || true)" 0
+	check "the web app binary is installed" test -x "${root}/usr/local/bin/lxc-ui"
+	check "lxc-uictl is installed" test -x "${root}/usr/local/sbin/lxc-uictl"
+	check "the installed binary is the verified one" cmp -s "${SB}/release/lxc-ui_linux_amd64" "${root}/usr/local/bin/lxc-ui"
+	check "the release manifest is kept" cmp -s "${SB}/release/SHA256SUMS" "${root}/usr/local/share/lxc-ui/SHA256SUMS"
+	check "the release tag is recorded" is "$(cat "${root}/usr/local/share/lxc-ui/release")" "$(sed -n 's/^LXCUI_TAG="\(.*\)"$/\1/p' install.sh)"
+	for name in lxc-ui.socket lxc-ui.service cloudflared-lxc-ui.service lxc-ui-firewall.service; do
+		check "${name} is installed unchanged" cmp -s "deploy/${name}" "${root}/etc/systemd/system/${name}"
+	done
+	check "the pristine kit is kept" cmp -s kit/skills/lxc-ui/SKILL.md "${root}/usr/local/share/lxc-ui/kit/skills/lxc-ui/SKILL.md"
+	check "config directory belongs to root, readable by lxcui" has "${log}" "chown root:lxcui ${root}/etc/lxc-ui"
+	check "the socket is enabled" has "${log}" "systemctl enable --now lxc-ui.socket"
+	check "the engine certificate is pinned" has "${log}" "lxc-uictl setup pin"
+	# Edge
+	check "the firewall was syntax-checked before use" has "${log}" "nft -c -f"
+	check "the firewall keeps SSH on 22" has "${root}/etc/lxc-ui/firewall.nft" "tcp dport { 22 } accept"
+	check "the firewall drops inbound by default" has "${root}/etc/lxc-ui/firewall.nft" "policy drop;"
+	check "the firewall is loaded" has "${log}" "systemctl restart lxc-ui-firewall.service"
+	check "the Cloudflare step ran with hostname and email" has "${log}" "lxc-uictl edge apply --hostname lxc.example.com --email admin@example.com"
+	check "the token reached it through the environment" has "${log}" "edge-apply-had-token"
+	check "the token is not in any recorded command line" lacks "${log}" "${TOKEN}"
+	check "the token is not in the output" lacks "${out}" "${TOKEN}"
+	check "the token is in no file" is "$(grep -rlF -- "${TOKEN}" "${root}" "${SB}/state" | wc -l)" 0
+	check "the tunnel runs through lxc-ui's own unit" has "${log}" "systemctl restart cloudflared-lxc-ui.service"
+	check "the package's root-run service is not enabled" lacks "${log}" "systemctl enable cloudflared.service"
+	check "the firewall comes before the Cloudflare step" test "$(grep -n 'nft -c -f' "${log}" | head -1 | cut -d: -f1)" -lt "$(grep -n 'edge apply' "${log}" | cut -d: -f1)"
+	# Kit and verify
+	check "the kit goes to the home of whoever ran sudo" has "${log}" "lxc-uictl setup host --ssh-ports 22 --admin admin --kit-dir /home/admin/.claude"
+	check "the kit is installed" test -f "${root}/home/admin/.claude/commands/lxc-verify.md"
+	check "verify is the last thing run" is "$(tail -n 1 "${log}")" "lxc-uictl verify"
+	check "the operator is told to revoke the token" has "${out}" "Revoke the Cloudflare API token now"
+
+	# Second run: no answers given, nothing to do.
+	unset LXCUI_HOSTNAME LXCUI_ADMIN_EMAIL CLOUDFLARE_API_TOKEN
+	cp "${log}" "${SB}/first.log"
+	: >"${log}"
+	install_run
+	check "the second run succeeds without any answer" is "$?" 0
+	check "it reports no change" lacks "${out}" "  changed  "
+	check "it asks for no token" has "${out}" "no API token is needed"
+	for name in "useradd" "apt-get install" "apt-get update" "incus admin init" "incus config set" "edge apply" "daemon-reload" "restart lxc-ui-firewall" "restart cloudflared-lxc-ui" "try-restart lxc-ui" "systemctl restart incus"; do
+		check "second run: no '${name}'" is "$(calls "${name}")" 0
+	done
+	check "second run still verifies" is "$(tail -n 1 "${log}")" "lxc-uictl verify"
+	check "subuid has one root line" is "$(grep -c '^root:' "${root}/etc/subuid")" 1
+
+	# Drift is repaired: an edited unit is put back.
+	echo "User=root" >>"${root}/etc/systemd/system/lxc-ui.service"
+	: >"${log}"
+	install_run
+	check "an edited unit is restored" cmp -s deploy/lxc-ui.service "${root}/etc/systemd/system/lxc-ui.service"
+	check "and systemd is reloaded" is "$(calls "daemon-reload")" 1
+	check "and nothing unrelated is redone" is "$(calls "useradd")$(calls "incus admin init")$(calls "edge apply")" 000
+	rm -rf "${SB}"
+}
+
+test_native_incus_and_existing_engine() {
+	section "a machine that already has Incus"
+	sandbox
+	export LXCUI_HOSTNAME="lxc.example.com" LXCUI_ADMIN_EMAIL="admin@example.com" CLOUDFLARE_API_TOKEN="${TOKEN}" SUDO_USER="admin"
+	touch "${SB}/state/have-incus"
+	echo "default,zfs" >"${SB}/state/pools"
+	echo ":8443" >"${SB}/state/https"
+	install_run
+	check "the install succeeds" is "$?" 0
+	check "an initialised engine is not re-initialised" is "$(calls "incus admin init")" 0
+	check "no third-party repository is added for incus" test ! -e "${SB}/root/etc/apt/sources.list.d/zabbly-incus-lts-7.0.sources"
+	check "an API open to the network is moved to loopback" is "$(cat "${SB}/state/https")" "127.0.0.1:8443"
+	check "and that is reported as a change" has "${SB}/out.log" "Incus API moved from ':8443' to 127.0.0.1:8443"
+	rm -rf "${SB}"
+
+	sandbox
+	touch "${SB}/state/have-incus"
+	echo "tank,zfs" >"${SB}/state/pools"
+	install_run
+	check "an engine with no pool named default stops the install" is "$?" 1
+	check "with a way forward" has "${SB}/out.log" "no storage pool named 'default'"
+	check "before any user or file of lxc-ui exists" is "$(calls useradd)$(test -e "${SB}/root/usr/local/bin/lxc-ui" && echo y)" 0
+	rm -rf "${SB}"
+
+	sandbox
+	echo "available" >"${SB}/state/incus-candidate"
+	install_run
+	check "the distribution's own incus package is preferred" has "${SB}/calls.log" "apt-get install -y --no-install-recommends incus"
+	check "and the Zabbly key is never fetched" is "$(calls "curl https://pkgs.zabbly.com")" 0
+	rm -rf "${SB}"
+	unset LXCUI_HOSTNAME LXCUI_ADMIN_EMAIL CLOUDFLARE_API_TOKEN
+}
+
+test_failures() {
+	section "failures stop the install"
+	export SUDO_USER="admin"
+	local out
+
+	sandbox
+	export LXCUI_HOSTNAME="lxc.example.com" LXCUI_ADMIN_EMAIL="admin@example.com" CLOUDFLARE_API_TOKEN="${TOKEN}"
+	echo 1 >"${SB}/state/verify-exit"
+	install_run
+	check "a failed verification exits non-zero" is "$?" 1
+	check "and says the install is not complete" has "${SB}/out.log" "The install is NOT complete"
+	check "and does not claim success" lacks "${SB}/out.log" "every check passed"
+	rm -rf "${SB}"
+
+	sandbox
+	echo "backdoor" >>"${SB}/release/lxc-ui_linux_amd64"
+	install_run
+	check "a release that fails its checksum exits non-zero" is "$?" 1
+	check "and says nothing was installed from it" has "${SB}/out.log" "failed its SHA-256 check. Nothing from it was installed."
+	check "no binary was installed" test ! -e "${SB}/root/usr/local/bin/lxc-ui"
+	check "no lxc-uictl was installed" test ! -e "${SB}/root/usr/local/sbin/lxc-uictl"
+	check "no unit was installed" test ! -e "${SB}/root/etc/systemd/system/lxc-ui.service"
+	check "no socket was enabled" is "$(calls "enable --now lxc-ui.socket")" 0
+	check "the Cloudflare step never ran" is "$(calls "edge apply")" 0
+	rm -rf "${SB}"
+
+	sandbox
+	printf 'DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF\n' >"${SB}/release/cloudflare-main.gpg"
+	install_run
+	check "a wrong package signing key exits non-zero" is "$?" 1
+	check "the repository is not added" test ! -e "${SB}/root/etc/apt/sources.list.d/cloudflared.list"
+	check "cloudflared is not installed" is "$(calls "install -y --no-install-recommends cloudflared")" 0
+	rm -rf "${SB}"
+
+	# Preflight stops before changing anything.
+	preflight_fails() { # NAME EXPECTED-TEXT
+		install_run
+		check "$1: exits non-zero" is "$?" 1
+		check "$1: explains" has "${SB}/out.log" "$2"
+		check "$1: nothing was changed" is "$(grep -cvE '^$' "${SB}/calls.log" || true)" 0
+		check "$1: no later phase started" lacks "${SB}/out.log" "[2/7]"
+		rm -rf "${SB}"
+	}
+	sandbox && echo tmpfs >"${SB}/state/cgroup"
+	preflight_fails "cgroup v1" "does not use cgroup v2"
+	sandbox && rmdir "${SB}/root/run/systemd/system"
+	preflight_fails "no systemd" "systemd is not running"
+	sandbox && echo riscv64 >"${SB}/state/machine"
+	preflight_fails "unknown architecture" "unsupported architecture riscv64"
+	sandbox && printf 'ID=fedora\n' >"${SB}/root/etc/os-release"
+	preflight_fails "unsupported distribution" "unsupported distribution 'fedora'"
+	sandbox && printf 'root:100000:65536\n' >"${SB}/root/etc/subuid"
+	preflight_fails "root's subuid range too small" "root's range is shorter than"
+	sandbox && printf 'builder:1000000:65536\n' >"${SB}/root/etc/subgid"
+	preflight_fails "subgid range taken" "another account already holds ids"
+
+	sandbox
+	(
+		load
+		is_root() { return 1; }
+		set -e
+		main
+	) >"${SB}/out.log" 2>&1 </dev/null
+	check "not root: exits non-zero" is "$?" 1
+	check "not root: says how to run it" has "${SB}/out.log" "| sudo bash"
+	check "not root: nothing was changed" is "$(grep -cvE '^$' "${SB}/calls.log" || true)" 0
+	rm -rf "${SB}"
+
+	# Missing answers with no terminal: fail, do not hang and do not guess.
+	sandbox
+	unset LXCUI_HOSTNAME LXCUI_ADMIN_EMAIL CLOUDFLARE_API_TOKEN
+	if have_setsid; then
+		out="$(setsid -w bash -c "$(declare -f load install_run); REPO='${REPO}' SB='${SB}' LXCUI_SB='${SB}' SUDO_USER=admin; install_run; echo \$?")"
+		check "no terminal and no answers: exits non-zero" is "${out}" 1
+		check "it names the missing answer" has "${SB}/out.log" "LXCUI_HOSTNAME is not set and there is no terminal to ask on"
+		check "the Cloudflare step never ran" is "$(calls "edge apply")" 0
+	fi
+	rm -rf "${SB}"
+
+	sandbox
+	export LXCUI_HOSTNAME='lxc.example.com; reboot' LXCUI_ADMIN_EMAIL="admin@example.com" CLOUDFLARE_API_TOKEN="${TOKEN}"
+	install_run
+	check "a hostile hostname exits non-zero" is "$?" 1
+	check "and never reaches lxc-uictl" is "$(calls "edge apply")" 0
+	rm -rf "${SB}"
+	unset LXCUI_HOSTNAME LXCUI_ADMIN_EMAIL CLOUDFLARE_API_TOKEN
+}
+
+have_setsid() { command -v setsid >/dev/null 2>&1; }
+
+echo "install.sh"
+test_structure
+test_helpers
+test_key_pinning
+test_verify_release
+test_full_run
+test_native_incus_and_existing_engine
+test_failures
+PASS="$(grep -c P "${RESULTS}" || true)"
+FAIL="$(grep -c F "${RESULTS}" || true)"
+printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
+[[ "${FAIL}" -eq 0 && "${PASS}" -gt 150 ]]

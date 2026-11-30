@@ -1,0 +1,635 @@
+#!/usr/bin/env bash
+#
+# lxc-ui installer.
+#
+#   curl -fsSL https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.1.0/install.sh | sudo bash
+#
+# This script is pinned to one release tag and installs exactly that release.
+# It is idempotent: every step looks at the machine first and changes only
+# what differs, so running it again repairs drift and does nothing else.
+#
+# Seven phases, in this order:
+#   1 Preflight        checks only; stops before changing anything
+#   2 Packages         Incus, cloudflared, nftables, from signed repositories
+#   3 Engine           Incus initialised from a fixed preseed, API on loopback
+#   4 App              users, verified binaries, systemd units, the unix socket
+#   5 Edge             firewall; then tunnel, Access application, DNS record
+#   6 Claude Code kit  skill, commands and auditor agent into ~/.claude
+#   7 Verify           lxc-uictl verify; any failed check fails the install
+#
+# It asks for three things, on the terminal or from the environment:
+#   LXCUI_HOSTNAME        the hostname to serve on, such as lxc.example.com
+#   LXCUI_ADMIN_EMAIL     the first admin's email, allowed through Access
+#   CLOUDFLARE_API_TOKEN  a scoped token, used once and stored nowhere
+#
+# Everything below is function definitions. Nothing runs until the last line,
+# so a download that is cut short runs nothing.
+
+set -euo pipefail
+umask 022
+
+LXCUI_TAG="v0.1.0"
+LXCUI_REPO="sleek-inc/lxc-ui"
+RELEASE_URL="https://github.com/${LXCUI_REPO}/releases/download/${LXCUI_TAG}"
+
+# Package signing keys, pinned by fingerprint. A key file that does not hold
+# exactly this key is refused.
+#   Zabbly: printed in https://github.com/zabbly/incus
+#   Cloudflare: computed from https://pkg.cloudflare.com/cloudflare-main.gpg on
+#   2026-11-30 (Cloudflare publishes the key, not its fingerprint; this is the
+#   "CloudFlare Software Packaging 2025" key that replaced the one retired in
+#   April 2026).
+ZABBLY_KEY_URL="https://pkgs.zabbly.com/key.asc"
+ZABBLY_FPR="4EFC590696CB15B87C73A3AD82CC8797C838DCFD"
+ZABBLY_CHANNEL="lts-7.0"
+CLOUDFLARE_KEY_URL="https://pkg.cloudflare.com/cloudflare-main.gpg"
+CLOUDFLARE_FPR="CC94B39C77AE7342A68B89628A682D308D4E5E73"
+
+INCUS_API="127.0.0.1:8443"
+SUBID_BASE=1000000
+SUBID_COUNT=1000000000
+SUBID_MIN=10000000
+
+# ROOT is empty on a real run. The test suite sources this file and sets it
+# to a scratch directory; nothing in the environment can set it.
+ROOT=""
+WORK=""
+ARCH=""
+APP_CHANGED=0
+SSH_PORTS=""
+
+# ---- output ---------------------------------------------------------------
+
+phase() { printf '\n[%s/7] %s\n' "$1" "$2"; }
+ok() { printf '  ok       %s\n' "$*"; }
+did() { printf '  changed  %s\n' "$*"; }
+note() { printf '  note     %s\n' "$*"; }
+die() {
+	printf '\nlxc-ui install failed: %s\n' "$*" >&2
+	exit 1
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# Thin wrappers, so the test suite can stand in for the parts of a machine
+# that need root.
+own() { chown "$@"; }
+is_root() { [[ "$(id -u)" -eq 0 ]]; }
+cgroup_fs() { stat -fc %T "${ROOT}/sys/fs/cgroup" 2>/dev/null || true; }
+uictl() { "${ROOT}/usr/local/sbin/lxc-uictl" "$@"; }
+
+cleanup() {
+	if [[ -n "${WORK}" && -d "${WORK}" ]]; then
+		rm -rf -- "${WORK}"
+	fi
+}
+
+# ---- pure helpers ---------------------------------------------------------
+
+# arch_of MACHINE: the release's name for a `uname -m` value.
+arch_of() {
+	case "$1" in
+	x86_64 | amd64) printf 'amd64\n' ;;
+	aarch64 | arm64) printf 'arm64\n' ;;
+	*) return 1 ;;
+	esac
+}
+
+# os_field KEY: one value from /etc/os-release, read as text and never
+# executed.
+os_field() {
+	[[ -r "${ROOT}/etc/os-release" ]] || return 0
+	sed -n "s/^$1=\"\{0,1\}\([A-Za-z0-9._-]*\)\"\{0,1\}\$/\1/p" "${ROOT}/etc/os-release" | head -n 1
+}
+
+valid_hostname() {
+	[[ "$1" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] && [[ ${#1} -le 253 ]]
+}
+
+valid_email() {
+	[[ "$1" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] && [[ ${#1} -le 254 ]]
+}
+
+# subid_state FILE: what root's subordinate id range looks like.
+#   present   root has a contiguous range of at least SUBID_MIN ids
+#   absent    root has none, and the default range is free to take
+#   small     root's range is too short for isolated id maps
+#   taken     root has none, and another account already holds ids in the
+#             range the installer would give root
+subid_state() {
+	local file="$1"
+	if [[ ! -e "${file}" ]]; then
+		printf 'absent\n'
+		return 0
+	fi
+	awk -F: -v base="${SUBID_BASE}" -v count="${SUBID_COUNT}" -v min="${SUBID_MIN}" '
+		/^[[:space:]]*(#|$)/ { next }
+		$1 == "root" { seen = 1; if ($3 + 0 >= min) good = 1; next }
+		{ lo = $2 + 0; hi = lo + $3; if (lo < base + count && hi > base) clash = 1 }
+		END {
+			if (good) print "present"
+			else if (seen) print "small"
+			else if (clash) print "taken"
+			else print "absent"
+		}' "${file}"
+}
+
+# key_fingerprints FILE: the fingerprint of every primary key in a key file.
+key_fingerprints() {
+	gpg --batch --no-default-keyring --show-keys --with-colons "$1" 2>/dev/null |
+		awk -F: '$1 == "pub" { want = 1 } $1 == "fpr" && want { print $10; want = 0 }'
+}
+
+# ssh_ports_from: the ports an SSH server answers on, from `ss -H -tlnp`
+# output on stdin, `sshd -T` output in $1 and the SSH_CONNECTION value in $2.
+# Prints them as "22, 2222", or nothing.
+ssh_ports_from() {
+	local sshd_t="$1" conn="$2"
+	{
+		awk '/"sshd"/ { n = split($4, a, ":"); print a[n] }'
+		awk '$1 == "port" { print $2 }' <<<"${sshd_t}"
+		awk 'NF >= 4 { print $4 }' <<<"${conn}"
+	} | grep -E '^[0-9]{1,5}$' | sort -un | paste -sd, - | sed 's/,/, /g'
+}
+
+# render_firewall TEMPLATE PORTS: the nftables file for this machine.
+render_firewall() {
+	if [[ -n "$2" ]]; then
+		sed "s/@SSH_PORTS@/$2/" "$1"
+	else
+		# No SSH server: an empty set is a syntax error, so the rule goes.
+		grep -v '@SSH_PORTS@ }' "$1"
+	fi
+}
+
+# The fixed preseed. deploy/incus-preseed.yaml is the same text with comments,
+# and the test suite fails if the two drift apart.
+preseed_yaml() {
+	cat <<'YAML'
+config:
+  core.https_address: 127.0.0.1:8443
+storage_pools:
+- name: default
+  driver: dir
+networks:
+- name: incusbr0
+  type: bridge
+  config:
+    ipv4.address: 10.86.0.1/24
+    ipv4.nat: "true"
+    ipv6.address: none
+profiles:
+- name: default
+  devices:
+    root:
+      type: disk
+      path: /
+      pool: default
+    eth0:
+      type: nic
+      name: eth0
+      network: incusbr0
+YAML
+}
+
+# fetch URL DEST: download over HTTPS only, following no redirect to http.
+fetch() {
+	curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
+		--retry 3 --max-time 300 --output "$2" "$1"
+}
+
+# install_if_changed SRC DEST MODE: copy a file unless it is already there.
+# Returns 0 if it wrote, 1 if nothing changed.
+install_if_changed() {
+	if [[ -f "$2" ]] && cmp -s "$1" "$2"; then
+		return 1
+	fi
+	install -D -m "$3" "$1" "$2"
+}
+
+# verify_release DIR ARCH: check the three downloaded assets against the
+# release manifest, then every file inside the kit archive. Nothing from DIR
+# is installed unless this returns 0.
+verify_release() {
+	local dir="$1" arch="$2" want
+	(
+		cd "${dir}"
+		grep -E "^[0-9a-f]{64}  (lxc-ui_linux_${arch}|lxc-uictl_linux_${arch}|lxc-ui-kit\.tar\.gz)\$" SHA256SUMS >assets.sum || true
+		[[ "$(wc -l <assets.sum)" -eq 3 ]] || {
+			echo "the release manifest does not list the three assets for ${arch}" >&2
+			exit 1
+		}
+		sha256sum --check --strict --quiet assets.sum
+	) || return 1
+
+	rm -rf "${dir}/unpack"
+	mkdir "${dir}/unpack"
+	tar -xzf "${dir}/lxc-ui-kit.tar.gz" -C "${dir}/unpack" --no-same-owner --no-same-permissions || return 1
+	# Only plain files, and only the ones the manifest names.
+	if [[ -n "$(find "${dir}/unpack" -mindepth 1 ! -type f ! -type d -print -quit)" ]]; then
+		echo "the kit archive holds something that is not a plain file" >&2
+		return 1
+	fi
+	(
+		cd "${dir}/unpack"
+		grep -E '^[0-9a-f]{64}  (kit|deploy)/[A-Za-z0-9._/-]+$' ../SHA256SUMS >../files.sum || true
+		[[ -s ../files.sum ]] || {
+			echo "the release manifest lists no kit files" >&2
+			exit 1
+		}
+		sha256sum --check --strict --quiet ../files.sum
+		want="$(cut -c67- ../files.sum | LC_ALL=C sort)"
+		[[ "$(find . -type f | sed 's|^\./||' | LC_ALL=C sort)" == "${want}" ]] || {
+			echo "the kit archive holds files the release manifest does not list" >&2
+			exit 1
+		}
+	) || return 1
+}
+
+# ask VAR PROMPT [secret]: take a value from the environment, or ask for it
+# on the terminal. Standard input is the script itself under `curl | bash`,
+# so the terminal is read directly.
+ask() {
+	local var="$1" prompt="$2" secret="${3:-}" value=""
+	if [[ -n "${!var:-}" ]]; then
+		return 0
+	fi
+	if ! { : </dev/tty; } 2>/dev/null; then
+		die "${var} is not set and there is no terminal to ask on. Pass it in the environment, for example: sudo ${var}=... bash install.sh"
+	fi
+	if [[ -n "${secret}" ]]; then
+		read -r -s -p "${prompt}" value </dev/tty
+		printf '\n' >/dev/tty
+	else
+		read -r -p "${prompt}" value </dev/tty
+	fi
+	printf -v "${var}" '%s' "${value}"
+}
+
+# ---- 1 Preflight ----------------------------------------------------------
+
+phase_preflight() {
+	phase 1 "Preflight"
+	is_root || die "this installer must run as root. Use: curl -fsSL https://raw.githubusercontent.com/${LXCUI_REPO}/${LXCUI_TAG}/install.sh | sudo bash"
+	[[ -d "${ROOT}/run/systemd/system" ]] || die "systemd is not running on this machine. lxc-ui needs systemd."
+	ok "systemd"
+	[[ "$(cgroup_fs)" == "cgroup2fs" ]] || die "this machine does not use cgroup v2 (unified hierarchy), which Incus and lxc-ui require."
+	ok "cgroup v2"
+	ARCH="$(arch_of "$(uname -m)")" || die "unsupported architecture $(uname -m). Releases exist for x86_64 and aarch64."
+	ok "architecture ${ARCH}"
+
+	local id file state
+	id="$(os_field ID)"
+	case "${id}" in
+	debian | ubuntu) ok "distribution ${id}" ;;
+	*) die "unsupported distribution '${id:-unknown}'. This installer supports Debian and Ubuntu." ;;
+	esac
+	have apt-get || die "apt-get not found."
+	have curl || die "curl not found. Install it with: apt-get install curl"
+	have sha256sum || die "sha256sum not found. Install it with: apt-get install coreutils"
+
+	for file in /etc/subuid /etc/subgid; do
+		state="$(subid_state "${ROOT}${file}")"
+		case "${state}" in
+		present) ok "${file}: root has a range for isolated id maps" ;;
+		absent) ok "${file}: ${SUBID_BASE}-$((SUBID_BASE + SUBID_COUNT - 1)) is free for root" ;;
+		small) die "${file}: root's range is shorter than ${SUBID_MIN} ids, too few for one uid range per container. Widen it (for example root:${SUBID_BASE}:${SUBID_COUNT}) and run the installer again." ;;
+		taken) die "${file}: another account already holds ids inside ${SUBID_BASE}-$((SUBID_BASE + SUBID_COUNT - 1)), the range containers need. Give root a free range of at least ${SUBID_MIN} ids and run the installer again." ;;
+		*) die "${file}: could not be read" ;;
+		esac
+	done
+	ok "nothing was changed"
+}
+
+# ---- 2 Packages -----------------------------------------------------------
+
+apt_install() {
+	DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+}
+
+# install_key URL FINGERPRINT DEST: fetch a signing key and keep it only if
+# it is exactly the pinned key.
+install_key() {
+	local url="$1" want="$2" dest="$3" tmp got
+	tmp="$(mktemp)"
+	fetch "${url}" "${tmp}" || {
+		rm -f "${tmp}"
+		die "could not download ${url}"
+	}
+	got="$(key_fingerprints "${tmp}")"
+	if [[ "${got}" != "${want}" ]]; then
+		rm -f "${tmp}"
+		die "the signing key at ${url} has fingerprint '${got:-none}', not the pinned ${want}. Nothing was installed from that repository."
+	fi
+	install -D -m 0644 "${tmp}" "${dest}"
+	rm -f "${tmp}"
+}
+
+phase_packages() {
+	phase 2 "Packages"
+	local missing=() codename dpkg_arch
+	have gpg || missing+=(gnupg)
+	have nft || missing+=(nftables)
+	[[ -e "${ROOT}/etc/ssl/certs/ca-certificates.crt" ]] || missing+=(ca-certificates)
+	if ((${#missing[@]} > 0)) || ! have incus || ! have cloudflared; then
+		apt-get update -q
+	fi
+	if ((${#missing[@]} > 0)); then
+		apt_install "${missing[@]}"
+		did "installed ${missing[*]}"
+	fi
+	ok "gnupg, nftables, ca-certificates"
+
+	if have incus; then
+		ok "incus $(incus version 2>/dev/null | awk '/Client/ { print $NF }' || true)"
+	else
+		if apt-cache policy incus 2>/dev/null | grep -q 'Candidate: [0-9]'; then
+			apt_install incus
+			did "installed incus from the distribution's own repository"
+		else
+			codename="$(os_field VERSION_CODENAME)"
+			dpkg_arch="$(dpkg --print-architecture)"
+			[[ "${codename}" =~ ^[a-z]+$ ]] || die "cannot tell this distribution's codename, which the Zabbly repository needs."
+			install_key "${ZABBLY_KEY_URL}" "${ZABBLY_FPR}" "${ROOT}/etc/apt/keyrings/zabbly.asc"
+			cat >"${ROOT}/etc/apt/sources.list.d/zabbly-incus-${ZABBLY_CHANNEL}.sources" <<EOF
+Enabled: yes
+Types: deb
+URIs: https://pkgs.zabbly.com/incus/${ZABBLY_CHANNEL}
+Suites: ${codename}
+Components: main
+Architectures: ${dpkg_arch}
+Signed-By: /etc/apt/keyrings/zabbly.asc
+EOF
+			apt-get update -q
+			apt_install incus
+			did "installed incus from the Zabbly ${ZABBLY_CHANNEL} repository (key ${ZABBLY_FPR})"
+		fi
+	fi
+
+	if have cloudflared; then
+		ok "cloudflared"
+	else
+		install_key "${CLOUDFLARE_KEY_URL}" "${CLOUDFLARE_FPR}" "${ROOT}/usr/share/keyrings/cloudflare-main.gpg"
+		printf 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main\n' \
+			>"${ROOT}/etc/apt/sources.list.d/cloudflared.list"
+		apt-get update -q
+		apt_install cloudflared
+		did "installed cloudflared from pkg.cloudflare.com (key ${CLOUDFLARE_FPR})"
+	fi
+	# The package's own service would run the tunnel as root. lxc-ui runs it
+	# as its own user through cloudflared-lxc-ui.service instead.
+	if systemctl is-enabled --quiet cloudflared.service 2>/dev/null; then
+		note "cloudflared.service is enabled on this machine and was left as it is; lxc-ui uses cloudflared-lxc-ui.service"
+	fi
+}
+
+# ---- 3 Engine -------------------------------------------------------------
+
+ensure_subid() {
+	local file="$1"
+	if [[ "$(subid_state "${ROOT}${file}")" == "absent" ]]; then
+		printf 'root:%s:%s\n' "${SUBID_BASE}" "${SUBID_COUNT}" >>"${ROOT}${file}"
+		did "${file}: root:${SUBID_BASE}:${SUBID_COUNT}"
+		return 0
+	fi
+	return 1
+}
+
+phase_engine() {
+	phase 3 "Engine"
+	local restart=0 addr
+	if ensure_subid /etc/subuid; then restart=1; fi
+	if ensure_subid /etc/subgid; then restart=1; fi
+	systemctl enable --now incus.socket >/dev/null 2>&1 || systemctl enable --now incus.service >/dev/null
+	if ((restart)); then
+		systemctl restart incus.service
+	fi
+	incus admin waitready --timeout 120 || die "the Incus daemon did not become ready."
+
+	if [[ -z "$(incus storage list --format csv)" ]]; then
+		preseed_yaml | incus admin init --preseed
+		did "Incus initialised from the fixed preseed: pool default, bridge incusbr0, API on ${INCUS_API}"
+	else
+		ok "Incus is already initialised; its pools and networks were left as they are"
+		incus storage show default >/dev/null 2>&1 ||
+			die "Incus has no storage pool named 'default', which tenant projects use. Create one (incus storage create default dir) and run the installer again."
+	fi
+	addr="$(incus config get core.https_address)"
+	if [[ "${addr}" != "${INCUS_API}" ]]; then
+		incus config set core.https_address "${INCUS_API}"
+		did "Incus API moved from '${addr:-unset}' to ${INCUS_API}"
+	else
+		ok "Incus API on ${INCUS_API} only"
+	fi
+}
+
+# ---- 4 App ----------------------------------------------------------------
+
+ensure_user() {
+	local user="$1"
+	if getent passwd "${user}" >/dev/null; then
+		ok "user ${user}"
+	else
+		# A system account with its own group and nothing else: no home,
+		# no shell, no supplementary group.
+		useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "${user}"
+		did "created user ${user} (no home, no shell, no groups)"
+	fi
+}
+
+ensure_dir() {
+	local path="${ROOT}$1" mode="$2" owner="$3"
+	install -d -m "${mode}" "${path}"
+	own "${owner}" "${path}"
+}
+
+download_release() {
+	local name
+	WORK="$(mktemp -d)"
+	for name in SHA256SUMS "lxc-ui_linux_${ARCH}" "lxc-uictl_linux_${ARCH}" lxc-ui-kit.tar.gz; do
+		fetch "${RELEASE_URL}/${name}" "${WORK}/${name}" || die "could not download ${name} of release ${LXCUI_TAG}."
+	done
+	verify_release "${WORK}" "${ARCH}" ||
+		die "release ${LXCUI_TAG} failed its SHA-256 check. Nothing from it was installed."
+	ok "release ${LXCUI_TAG}: SHA-256 of both binaries and every kit file matches the release manifest"
+}
+
+phase_app() {
+	phase 4 "App"
+	local share="${ROOT}/usr/local/share/lxc-ui" units="${ROOT}/etc/systemd/system" unit reload=0 file rel
+	ensure_user lxcui
+	ensure_user cloudflared
+	download_release
+
+	if install_if_changed "${WORK}/lxc-ui_linux_${ARCH}" "${ROOT}/usr/local/bin/lxc-ui" 0755; then
+		APP_CHANGED=1
+		did "installed /usr/local/bin/lxc-ui"
+	else
+		ok "/usr/local/bin/lxc-ui"
+	fi
+	if install_if_changed "${WORK}/lxc-uictl_linux_${ARCH}" "${ROOT}/usr/local/sbin/lxc-uictl" 0755; then
+		did "installed /usr/local/sbin/lxc-uictl"
+	else
+		ok "/usr/local/sbin/lxc-uictl"
+	fi
+	install_if_changed "${WORK}/SHA256SUMS" "${share}/SHA256SUMS" 0644 || true
+	printf '%s\n' "${LXCUI_TAG}" >"${WORK}/release"
+	install_if_changed "${WORK}/release" "${share}/release" 0644 || true
+	while IFS= read -r file; do
+		rel="${file#"${WORK}/unpack/"}"
+		install_if_changed "${file}" "${share}/${rel}" 0644 || true
+	done < <(find "${WORK}/unpack/kit" "${WORK}/unpack/deploy" -type f | LC_ALL=C sort)
+	ok "release manifest and pristine kit in /usr/local/share/lxc-ui"
+
+	for unit in lxc-ui.socket lxc-ui.service cloudflared-lxc-ui.service lxc-ui-firewall.service; do
+		if install_if_changed "${WORK}/unpack/deploy/${unit}" "${units}/${unit}" 0644; then
+			reload=1
+			did "installed ${unit}"
+		fi
+	done
+	if ((reload)); then
+		systemctl daemon-reload
+		APP_CHANGED=1
+	else
+		ok "systemd units"
+	fi
+
+	ensure_dir /etc/lxc-ui 0750 root:lxcui
+	ensure_dir /var/lib/lxc-ui 0750 root:lxcui
+	ensure_dir /var/lib/lxc-ui/tenants 0750 root:lxcui
+	ensure_dir /var/log/lxc-uictl 0700 root:root
+	ensure_dir /etc/cloudflared 0750 root:cloudflared
+	ok "directories: config and certificates readable by lxcui, writable by root only"
+
+	uictl setup pin
+	uictl setup map
+	systemctl enable --now lxc-ui.socket >/dev/null
+	ok "lxc-ui.socket listening on /run/lxc-ui/http.sock (0660 lxcui:cloudflared); no TCP port"
+}
+
+# ---- 5 Edge ---------------------------------------------------------------
+
+detect_ssh_ports() {
+	local sshd_t=""
+	if have sshd; then
+		sshd_t="$(sshd -T 2>/dev/null || true)"
+	fi
+	{ ss -H -tlnp 2>/dev/null || true; } | ssh_ports_from "${sshd_t}" "${SSH_CONNECTION:-}"
+}
+
+edge_configured() {
+	[[ -s "${ROOT}/etc/lxc-ui/config.json" && -s "${ROOT}/etc/cloudflared/config.yml" ]] || return 1
+	if [[ -n "${LXCUI_HOSTNAME:-}" ]]; then
+		grep -qF "\"hostname\": \"${LXCUI_HOSTNAME}\"" "${ROOT}/etc/lxc-ui/config.json" || return 1
+	fi
+	return 0
+}
+
+phase_edge() {
+	phase 5 "Edge"
+	local fw="${ROOT}/etc/lxc-ui/firewall.nft" tmp
+	SSH_PORTS="$(detect_ssh_ports)"
+	if [[ -n "${SSH_PORTS}" ]]; then
+		ok "SSH stays reachable on port ${SSH_PORTS}, as it was"
+	else
+		note "no SSH server was found on this machine, so no inbound port is left open"
+	fi
+	tmp="$(mktemp)"
+	render_firewall "${ROOT}/usr/local/share/lxc-ui/deploy/firewall.nft.in" "${SSH_PORTS}" >"${tmp}"
+	nft -c -f "${tmp}" || {
+		rm -f "${tmp}"
+		die "the firewall rules did not pass nft's syntax check; the firewall was not changed."
+	}
+	if install_if_changed "${tmp}" "${fw}" 0644; then
+		systemctl enable lxc-ui-firewall.service >/dev/null
+		systemctl restart lxc-ui-firewall.service
+		did "firewall: inbound traffic is dropped except SSH and the engine's own bridges"
+	else
+		systemctl enable --now lxc-ui-firewall.service >/dev/null
+		ok "firewall: inbound traffic is dropped except SSH and the engine's own bridges"
+	fi
+	rm -f "${tmp}"
+
+	if edge_configured; then
+		ok "Cloudflare tunnel, Access application and DNS record are already set up; no API token is needed"
+	else
+		printf '\n  The Cloudflare side needs three answers. The API token is used once, by this run, and is stored nowhere.\n'
+		printf '  Token permissions: Account - Cloudflare Tunnel Edit; Access: Apps and Policies Edit;\n'
+		printf '  Access: Organizations, Identity Providers, and Groups Read. Zone - Zone Read; DNS Edit.\n\n'
+		ask LXCUI_HOSTNAME "  Hostname to serve on (for example lxc.example.com): "
+		ask LXCUI_ADMIN_EMAIL "  First admin's email: "
+		ask CLOUDFLARE_API_TOKEN "  Cloudflare API token (input hidden): " secret
+		valid_hostname "${LXCUI_HOSTNAME}" || die "'${LXCUI_HOSTNAME}' is not a hostname like lxc.example.com."
+		valid_email "${LXCUI_ADMIN_EMAIL}" || die "'${LXCUI_ADMIN_EMAIL}' is not an email address."
+		[[ -n "${CLOUDFLARE_API_TOKEN}" ]] || die "no Cloudflare API token was given."
+		# The token travels in the environment of this one command, never
+		# on a command line, and is dropped as soon as the command returns.
+		CLOUDFLARE_API_TOKEN="${CLOUDFLARE_API_TOKEN}" uictl edge apply --hostname "${LXCUI_HOSTNAME}" --email "${LXCUI_ADMIN_EMAIL}" ||
+			die "the Cloudflare step failed. Fix what it reports and run the installer again; finished steps are kept."
+		unset CLOUDFLARE_API_TOKEN
+		APP_CHANGED=1
+	fi
+	own root:lxcui "${ROOT}/etc/lxc-ui/config.json"
+	chmod 0640 "${ROOT}/etc/lxc-ui/config.json"
+
+	systemctl enable cloudflared-lxc-ui.service >/dev/null
+	if ((APP_CHANGED)); then
+		systemctl restart cloudflared-lxc-ui.service
+		systemctl try-restart lxc-ui.service
+		did "tunnel and web app restarted on the new configuration"
+	else
+		systemctl start cloudflared-lxc-ui.service
+		ok "tunnel running as user cloudflared"
+	fi
+}
+
+# ---- 6 Claude Code kit ----------------------------------------------------
+
+phase_kit() {
+	phase 6 "Claude Code kit"
+	local admin="${SUDO_USER:-root}" home group
+	home="$(getent passwd "${admin}" | cut -d: -f6)"
+	[[ -n "${home}" && "${home}" == /* ]] || die "cannot find the home directory of ${admin}."
+	group="$(id -gn "${admin}")"
+	install -d -m 0755 "${ROOT}${home}/.claude"
+	own "${admin}:${group}" "${ROOT}${home}/.claude"
+	uictl setup host --ssh-ports "${SSH_PORTS// /}" --admin "${admin}" --kit-dir "${home}/.claude"
+	uictl setup kit
+}
+
+# ---- 7 Verify -------------------------------------------------------------
+
+phase_verify() {
+	phase 7 "Verify"
+	if ! uictl verify; then
+		printf '\nThe install is NOT complete: at least one security check failed.\n' >&2
+		printf 'Fix the failing check, then run: sudo lxc-uictl verify\n' >&2
+		exit 1
+	fi
+	cat <<EOF
+
+lxc-ui ${LXCUI_TAG} is installed and every check passed.
+
+  1. Revoke the Cloudflare API token now. It is stored nowhere on this machine.
+  2. Open the hostname and log in through Cloudflare Access. A valid login
+     with no project yet is answered with 403; that is expected.
+  3. Add the first tenant from Claude Code with /lxc-tenant-add EMAIL,
+     or directly: sudo lxc-uictl tenant add EMAIL
+EOF
+}
+
+main() {
+	trap cleanup EXIT
+	printf 'lxc-ui %s installer (github.com/%s)\n' "${LXCUI_TAG}" "${LXCUI_REPO}"
+	phase_preflight
+	phase_packages
+	phase_engine
+	phase_app
+	phase_edge
+	phase_kit
+	phase_verify
+}
+
+# Run only when executed (bash install.sh, or piped into bash), not when the
+# test suite sources this file. Keep this the last line.
+if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
