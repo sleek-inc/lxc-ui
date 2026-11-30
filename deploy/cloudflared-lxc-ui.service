@@ -1,0 +1,41 @@
+# The tunnel: cloudflared dials out to Cloudflare and hands requests to the
+# lxc-ui socket. It runs as its own user, whose only tie to lxc-ui is the
+# group of that socket. Managed by the lxc-ui installer.
+[Unit]
+Description=cloudflared tunnel for lxc-ui
+Documentation=https://github.com/sleek-inc/lxc-ui
+Requires=lxc-ui.socket
+After=lxc-ui.socket network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/cloudflared tunnel --config /etc/cloudflared/config.yml run
+User=cloudflared
+Group=cloudflared
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=60
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

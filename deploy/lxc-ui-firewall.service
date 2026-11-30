@@ -1,0 +1,19 @@
+# Loads the lxc-ui firewall table: inbound traffic is dropped unless it is
+# SSH on the port sshd had at install time, or DHCP and DNS from the engine's
+# bridges. It only ever touches its own table. Managed by the lxc-ui installer.
+[Unit]
+Description=lxc-ui firewall (drop inbound, keep SSH)
+Documentation=https://github.com/sleek-inc/lxc-ui
+DefaultDependencies=no
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/lxc-ui/firewall.nft
+ExecReload=/usr/sbin/nft -f /etc/lxc-ui/firewall.nft
+
+[Install]
+WantedBy=sysinit.target

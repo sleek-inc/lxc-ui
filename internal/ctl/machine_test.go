@@ -273,7 +273,7 @@ func newMachine(t *testing.T) *machine {
 		appPID: {comm: "lxc-ui", inodes: []int{200}, status: procStatus(uid, fakeGID, "", 1, "0000000000000000")},
 	}
 	m.syncProc()
-	m.write(pathCgroup+"/"+AppUnit+"/cgroup.procs", fmt.Sprintf("%d\n", appPID), 0o444)
+	m.write(pathCgroup+"/"+AppUnit+"/cgroup.procs", fmt.Sprintf("%d\n", appPID), 0o644)
 
 	// The engine.
 	m.d, err = incusfake.Start(m.path("/var/lib/incus"))
@@ -328,6 +328,11 @@ func newMachine(t *testing.T) *machine {
 		Chains: func() ([]Chain, error) { return m.chains, nil },
 		Signal: func(pid int, sig syscall.Signal) error {
 			m.signals = append(m.signals, fmt.Sprintf("%d:%d", pid, sig))
+			// SIGTERM stops the fabricated service: its cgroup empties, as
+			// it does when the real process exits.
+			if pid == appPID && sig == syscall.SIGTERM {
+				os.WriteFile(m.path(pathCgroup+"/"+AppUnit+"/cgroup.procs"), nil, 0o644)
+			}
 			return nil
 		},
 		IncusURL: m.d.URL,
@@ -359,6 +364,11 @@ func newMachine(t *testing.T) *machine {
 	}
 	os.Chmod(m.path(pathSocket), 0o660)
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Socket activation: a connection starts the stopped service.
+		procs := m.path(pathCgroup + "/" + AppUnit + "/cgroup.procs")
+		if b, err := os.ReadFile(procs); err == nil && len(b) == 0 {
+			os.WriteFile(procs, []byte(fmt.Sprintf("%d\n", appPID)), 0o644)
+		}
 		m.appHandler.Load().(http.Handler).ServeHTTP(w, r)
 	})}
 	go srv.Serve(ln)
@@ -399,6 +409,27 @@ func (m *machine) launch(project, name string) {
 	if err := api.InProject(project).Launch(ctx, name, "debian/13", 256<<20, "test"); err != nil {
 		m.t.Fatal(err)
 	}
+}
+
+// run executes one lxc-uictl command line and returns its exit code and
+// everything it printed.
+func (m *machine) run(args ...string) (int, string) {
+	m.out.Reset()
+	code := m.e.Main(ctx, args)
+	return code, m.out.String()
+}
+
+// appStatus asks the web app on its socket, signed in as email.
+func (m *machine) appStatus(email, path string) int {
+	m.t.Helper()
+	req, _ := http.NewRequest("GET", "http://lxc-ui"+path, nil)
+	req.Header.Set(identity.Header, m.signer.Token(email))
+	resp, err := m.e.appClient().Do(req)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
 }
 
 // failed returns the names of the checks that failed, with their details.

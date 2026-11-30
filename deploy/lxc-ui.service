@@ -1,0 +1,61 @@
+# lxc-ui: the tenant console. It runs as a user with no groups and no
+# capabilities, and everything it can write is its own log directory.
+# Managed by the lxc-ui installer. `lxc-uictl verify` compares this file with
+# the release and fails if it was edited or overridden by a drop-in.
+[Unit]
+Description=lxc-ui web console
+Documentation=https://github.com/sleek-inc/lxc-ui
+Requires=lxc-ui.socket
+After=lxc-ui.socket network-online.target incus.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/lxc-ui -config /etc/lxc-ui/config.json
+User=lxcui
+Group=lxcui
+SupplementaryGroups=
+Restart=on-failure
+RestartSec=2
+
+# Privilege: none to start with, and no way to gain any.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+# Filesystem: read-only everywhere except the log directory.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+LogsDirectory=lxc-ui
+LogsDirectoryMode=0750
+UMask=0077
+ProtectProc=invisible
+ProcSubset=pid
+
+# Kernel surface.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+# Network: the unix socket in, IPv4 out to the engine on loopback and to
+# Cloudflare for the Access signing keys. It cannot open a listening port
+# that anyone could reach: see the firewall and `lxc-uictl verify`.
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+[Install]
+WantedBy=multi-user.target

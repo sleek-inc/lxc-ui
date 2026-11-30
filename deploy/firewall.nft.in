@@ -1,0 +1,29 @@
+#!/usr/sbin/nft -f
+# lxc-ui firewall. The installer writes this to /etc/lxc-ui/firewall.nft with
+# @SSH_PORTS@ replaced by the ports sshd listened on at install time.
+#
+# It owns one table and nothing else: the three lines below replace that
+# table atomically and leave every other table, the engine's included, alone.
+# A packet must be accepted by every table on a hook, so the drop policy here
+# holds whatever other tables say.
+table inet lxc-ui
+delete table inet lxc-ui
+table inet lxc-ui {
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		ct state established,related accept
+		ct state invalid drop
+		iif "lo" accept
+
+		# Path MTU discovery, neighbour discovery and ping.
+		meta l4proto { icmp, ipv6-icmp } accept
+
+		# SSH, on the port it already had.
+		tcp dport { @SSH_PORTS@ } accept
+
+		# Containers ask the engine's bridges for an address and for names.
+		iifname { "incusbr0", "lxt*" } udp dport { 53, 67 } accept
+		iifname { "incusbr0", "lxt*" } tcp dport 53 accept
+	}
+}

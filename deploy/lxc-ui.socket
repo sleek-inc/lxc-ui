@@ -1,0 +1,17 @@
+# lxc-ui: the only way in is this unix socket. There is no TCP listener.
+# Managed by the lxc-ui installer. `lxc-uictl verify` compares this file with
+# the release and fails if it was edited or overridden by a drop-in.
+[Unit]
+Description=lxc-ui web console socket
+Documentation=https://github.com/sleek-inc/lxc-ui
+
+[Socket]
+ListenStream=/run/lxc-ui/http.sock
+SocketUser=lxcui
+SocketGroup=cloudflared
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
