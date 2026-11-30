@@ -115,7 +115,13 @@ S
 	shim apt-cache <<'S'
 #!/usr/bin/env bash
 # state/incus-candidate lists the packages the pretend distribution carries.
+# Like the real command, it keeps writing after the Candidate line, so a
+# reader that stops at the first match breaks the pipe.
+echo "$2:"
+echo "  Installed: (none)"
 if grep -qx "$2" "${LXCUI_SB}/state/incus-candidate"; then echo "  Candidate: 6.0.4-2"; else echo "  Candidate: (none)"; fi
+echo "  Version table:"
+for i in $(seq 1 20000); do echo "     6.0.4-2 500 http://deb.debian.org/debian trixie/main amd64 Packages ${i}"; done
 S
 	shim systemctl <<'S'
 #!/usr/bin/env bash
@@ -159,7 +165,8 @@ case "$1" in -u) echo 0 ;; -gn) echo "$2" ;; esac
 S
 	shim ss <<'S'
 #!/usr/bin/env bash
-cat "${LXCUI_SB}/state/ss" 2>/dev/null || printf 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=700,fd=3))\nLISTEN 0 128 [::]:22 [::]:* users:(("sshd",pid=700,fd=4))\nLISTEN 0 4096 127.0.0.53%%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=500,fd=15))\n'
+if [[ -e "${LXCUI_SB}/state/ss" ]]; then cat "${LXCUI_SB}/state/ss"; exit 0; fi
+printf 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=700,fd=3))\nLISTEN 0 128 [::]:22 [::]:* users:(("sshd",pid=700,fd=4))\nLISTEN 0 4096 127.0.0.53%%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=500,fd=15))\n'
 S
 	shim sshd <<'S'
 #!/usr/bin/env bash
@@ -209,6 +216,7 @@ load() {
 install_run() {
 	(
 		load
+		unset SSH_CONNECTION # the person running the tests may be on SSH
 		set -e
 		main
 	) >"${SB}/out.log" 2>&1 </dev/null
@@ -496,6 +504,22 @@ test_native_incus_and_existing_engine() {
 	install_run
 	check "the distribution's own incus package is preferred" has "${SB}/calls.log" "apt-get install -y --no-install-recommends incus"
 	check "and the Zabbly key is never fetched" is "$(calls "curl https://pkgs.zabbly.com")" 0
+	rm -rf "${SB}"
+
+	# A machine with no SSH server at all: the install goes through, and
+	# the firewall opens nothing.
+	sandbox
+	: >"${SB}/state/ss"
+	shim sshd <<'S'
+#!/usr/bin/env bash
+exit 1
+S
+	install_run
+	check "no SSH server: the install still completes" has "${SB}/out.log" "every check passed"
+	check "no SSH server: it says no inbound port is left open" has "${SB}/out.log" "no SSH server was found"
+	check "no SSH server: the firewall has no SSH rule" lacks "${SB}/root/etc/lxc-ui/firewall.nft" "tcp dport {"
+	check "no SSH server: the firewall still drops" has "${SB}/root/etc/lxc-ui/firewall.nft" "policy drop;"
+	check "no SSH server: recorded as such" has "${SB}/calls.log" "lxc-uictl setup host --ssh-ports  --admin admin"
 	rm -rf "${SB}"
 
 	sandbox

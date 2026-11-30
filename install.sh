@@ -99,7 +99,7 @@ arch_of() {
 # executed.
 os_field() {
 	[[ -r "${ROOT}/etc/os-release" ]] || return 0
-	sed -n "s/^$1=\"\{0,1\}\([A-Za-z0-9._-]*\)\"\{0,1\}\$/\1/p" "${ROOT}/etc/os-release" | head -n 1
+	awk -F= -v key="$1" '$1 == key { v = $2; gsub(/"/, "", v); if (v ~ /^[A-Za-z0-9._-]*$/) print v; exit }' "${ROOT}/etc/os-release"
 }
 
 valid_hostname() {
@@ -149,7 +149,7 @@ ssh_ports_from() {
 		awk '/"sshd"/ { n = split($4, a, ":"); print a[n] }'
 		awk '$1 == "port" { print $2 }' <<<"${sshd_t}"
 		awk 'NF >= 4 { print $4 }' <<<"${conn}"
-	} | grep -E '^[0-9]{1,5}$' | sort -un | paste -sd, - | sed 's/,/, /g'
+	} | { grep -E '^[0-9]{1,5}$' || true; } | sort -un | paste -sd, - | sed 's/,/, /g'
 }
 
 # render_firewall TEMPLATE PORTS: the nftables file for this machine.
@@ -329,9 +329,12 @@ install_key() {
 # it has one. incus-base is Incus without the virtual machine stack, which
 # lxc-ui does not use.
 incus_package() {
-	local pkg
+	local pkg policy
 	for pkg in incus-base incus; do
-		if apt-cache policy "${pkg}" 2>/dev/null | grep -q 'Candidate: [0-9]'; then
+		# Captured first: piping into `grep -q` under pipefail fails when
+		# grep stops reading at the first match.
+		policy="$(apt-cache policy "${pkg}" 2>/dev/null || true)"
+		if [[ "${policy}" =~ Candidate:\ [0-9] ]]; then
 			printf '%s\n' "${pkg}"
 			return 0
 		fi
