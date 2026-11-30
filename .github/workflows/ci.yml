@@ -52,3 +52,12 @@ jobs:
       # The installer's own SHA-256 check, run on the release just built.
       - name: Installer accepts the release it would download
         run: bash -c 'source ./install.sh; verify_release dist amd64 && verify_release dist arm64'
+
+      # The firewall file is loaded into a throwaway network namespace, twice,
+      # and read back through lxc-uictl's own netlink code.
+      - name: Firewall rules and netlink reader against a real kernel
+        run: |
+          sudo apt-get install -y -q nftables >/dev/null
+          go test -c -o "${RUNNER_TEMP}/ctl.test" ./internal/ctl
+          bash -c 'source ./install.sh; render_firewall deploy/firewall.nft.in "22, 2222"' >"${RUNNER_TEMP}/firewall.nft"
+          sudo unshare --net sh -c "LXCUI_LIVE_NFT=absent '${RUNNER_TEMP}/ctl.test' -test.run '^TestLiveFirewall\$' && nft -f '${RUNNER_TEMP}/firewall.nft' && nft -f '${RUNNER_TEMP}/firewall.nft' && LXCUI_LIVE_NFT=present '${RUNNER_TEMP}/ctl.test' -test.run '^TestLiveFirewall\$'"

@@ -563,3 +563,43 @@ func TestParseProcNetAddr(t *testing.T) {
 		}
 	}
 }
+
+// TestLiveFirewall reads a real nftables ruleset through netlink. It needs
+// root and a network namespace it may change, so it only runs when asked:
+//
+//	sudo unshare --net sh -c 'nft -f firewall.nft && LXCUI_LIVE_NFT=present ./ctl.test -test.run TestLiveFirewall'
+//
+// With LXCUI_LIVE_NFT=absent it expects no lxc-ui table, and so no drop.
+func TestLiveFirewall(t *testing.T) {
+	want := os.Getenv("LXCUI_LIVE_NFT")
+	if want != "present" && want != "absent" {
+		t.Skip("set LXCUI_LIVE_NFT=present or absent, as root, in a throwaway network namespace")
+	}
+	chains, err := netlinkChains()
+	if err != nil {
+		t.Fatalf("reading the live ruleset: %v", err)
+	}
+	t.Logf("the kernel reports %d base chain(s): %+v", len(chains), chains)
+	var ours *Chain
+	for i, c := range chains {
+		if c.Family == "inet" && c.Table == "lxc-ui" {
+			ours = &chains[i]
+		}
+	}
+	dropped, why := inputDropped(chains)
+	if want == "absent" {
+		if ours != nil || dropped {
+			t.Fatalf("expected no lxc-ui table and no default drop, got %+v (dropped=%v)", ours, dropped)
+		}
+		return
+	}
+	if ours == nil {
+		t.Fatal("the kernel does not report the table inet lxc-ui")
+	}
+	if *ours != (Chain{Family: "inet", Table: "lxc-ui", Name: "input", Type: "filter", Hook: "input", Policy: "drop"}) {
+		t.Fatalf("decoded chain = %+v", *ours)
+	}
+	if !dropped {
+		t.Fatalf("inputDropped = false: %s", why)
+	}
+}
