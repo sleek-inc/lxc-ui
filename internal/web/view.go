@@ -169,12 +169,11 @@ type activityRow struct {
 	When     when
 	Action   string
 	Instance string
-	Href     string // "" when the instance name can no longer be linked
 	By       string
 	Failed   string
 }
 
-func (s *Server) activityRows(base string, entries []audit.Entry, q string) []activityRow {
+func (s *Server) activityRows(entries []audit.Entry, q string) []activityRow {
 	rows := make([]activityRow, 0, len(entries))
 	for _, e := range entries {
 		r := activityRow{When: s.when(e.Time), Action: e.Action, Instance: e.Instance, By: e.Email}
@@ -186,9 +185,6 @@ func (s *Server) activityRows(base string, entries []audit.Entry, q string) []ac
 			if e.Error != "" {
 				r.Failed += ": " + e.Error
 			}
-		}
-		if names.Instance(e.Instance) == nil {
-			r.Href = base + "/instances/" + e.Instance
 		}
 		if q == "" || strings.Contains(strings.ToLower(r.Action+" "+r.Instance+" "+r.By+" "+r.Failed), q) {
 			rows = append(rows, r)

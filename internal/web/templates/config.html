@@ -1,5 +1,5 @@
 {{define "content"}}{{template "instance-head" .}}
-<dl class="lx-props">
+{{with .PolicyNote}}<div class="lx-callout"><p>{{.}}</p></div>
+{{end}}<dl class="lx-props">
   {{- range .Props}}<dt>{{.Key}}</dt><dd>{{.Value}}</dd>{{end -}}
-</dl>
-{{template "cmd" .Command}}{{end}}
+</dl>{{end}}

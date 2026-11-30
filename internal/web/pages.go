@@ -317,9 +317,9 @@ type instancePage struct {
 
 type overviewPage struct {
 	instancePage
-	Image, UIDBase, Memory, Privileged, Command, SnapshotCount, SnapshotsLost string
-	IPv4                                                                      []string
-	Created                                                                   when
+	Image, UIDBase, Memory, Privileged, Command, SnapshotsLost string
+	IPv4                                                       []string
+	Created                                                    when
 }
 
 // instance loads the instance named in the URL, or answers 404.
@@ -370,7 +370,7 @@ func (s *Server) instancePage(r *http.Request, id identity.Identity, in incus.In
 func (s *Server) overviewView(r *http.Request, id identity.Identity, in incus.Instance) overviewPage {
 	p := overviewPage{instancePage: s.instancePage(r, id, in, "overview"), Image: in.Image, IPv4: in.IPv4,
 		Memory: memoryText(in), Created: s.when(in.CreatedAt), Privileged: "no",
-		SnapshotCount: strconv.Itoa(len(in.Snapshots)), SnapshotsLost: plural(len(in.Snapshots), "snapshot")}
+		SnapshotsLost: plural(len(in.Snapshots), "snapshot")}
 	if in.UIDBase >= 0 {
 		p.UIDBase = strconv.FormatInt(in.UIDBase, 10)
 	}
@@ -447,8 +447,8 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request, id identity.Identit
 }
 
 type snapshotRow struct {
-	Name, Size string
-	Created    when
+	Name, Instance, Size string
+	Created              when
 }
 
 type snapshotsPage struct {
@@ -465,7 +465,7 @@ func (s *Server) snapshotsView(r *http.Request, id identity.Identity, in incus.I
 	for i := len(in.Snapshots) - 1; i >= 0; i-- { // newest first
 		sn := in.Snapshots[i]
 		if p.Query == "" || strings.Contains(sn.Name, p.Query) {
-			p.Rows = append(p.Rows, snapshotRow{Name: sn.Name, Size: limits.FormatSize(sn.Size), Created: s.when(sn.CreatedAt)})
+			p.Rows = append(p.Rows, snapshotRow{Name: sn.Name, Instance: in.Name, Size: limits.FormatSize(sn.Size), Created: s.when(sn.CreatedAt)})
 		}
 	}
 	if len(in.Snapshots) == 0 {
@@ -517,8 +517,10 @@ type prop struct{ Key, Value string }
 
 type configPage struct {
 	instancePage
-	Props   []prop
-	Command string
+	Props []prop
+	// PolicyNote belongs to the tab body, below the tabs. It gives way to
+	// a notice about the page as a whole: one callout per page.
+	PolicyNote string
 }
 
 func (s *Server) config(w http.ResponseWriter, r *http.Request, id identity.Identity, t incus.Tenant) {
@@ -526,10 +528,9 @@ func (s *Server) config(w http.ResponseWriter, r *http.Request, id identity.Iden
 	if !ok {
 		return
 	}
-	p := configPage{instancePage: s.instancePage(r, id, in, "config"),
-		Command: fmt.Sprintf("incus config show %s --project %s --expanded", in.Name, id.Project())}
+	p := configPage{instancePage: s.instancePage(r, id, in, "config")}
 	if p.Notice == nil {
-		p.Notice = &notice{"", "The three security settings are fixed by project policy. Only your operator can change them."}
+		p.PolicyNote = "The three security settings are fixed by project policy. Only your operator can change them."
 	}
 	get := func(key, def string) string {
 		if v := in.Config[key]; v != "" {
@@ -563,7 +564,7 @@ func (s *Server) instanceActivity(w http.ResponseWriter, r *http.Request, id ide
 	p := instanceActivityPage{instancePage: s.instancePage(r, id, in, "activity")}
 	p.Noun = "activity"
 	p.HasFilter = len(entries) > 0
-	p.Rows = s.activityRows(p.Base, entries, p.Query)
+	p.Rows = s.activityRows(entries, p.Query)
 	if len(entries) == 0 {
 		p.Query = ""
 	}
@@ -608,7 +609,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request, id identity.Id
 		Query: query(r.URL.Query().Get("q")), Count: strconv.Itoa(len(entries))}
 	p.Self = p.Base + "/activity"
 	p.HasFilter = len(entries) > 0
-	p.Rows = s.activityRows(p.Base, entries, p.Query)
+	p.Rows = s.activityRows(entries, p.Query)
 	if len(entries) == 0 {
 		p.Query = ""
 	}
@@ -623,9 +624,8 @@ type usageRow struct {
 
 type limitsPage struct {
 	page
-	Usage   []usageRow
-	Props   []prop
-	Command string
+	Usage []usageRow
+	Props []prop
 }
 
 func (s *Server) limits(w http.ResponseWriter, r *http.Request, id identity.Identity, t incus.Tenant) {
@@ -647,8 +647,7 @@ func (s *Server) limits(w http.ResponseWriter, r *http.Request, id identity.Iden
 		return
 	}
 	u := incus.Usage(list)
-	p := limitsPage{page: s.page(id, "Limits", "Limits", crumb{Label: "limits"}),
-		Command: fmt.Sprintf("incus project info %s", id.Project())}
+	p := limitsPage{page: s.page(id, "Limits", "Limits", crumb{Label: "limits"})}
 	p.Notice = s.limitNotice(id.Project(), lim, u)
 	if p.Notice == nil {
 		p.Notice = &notice{"", "Limits are set by your operator. Deleting an instance frees its slot and its memory at once."}

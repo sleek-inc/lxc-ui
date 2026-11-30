@@ -4,7 +4,6 @@
   <dt>IPv4</dt><dd>{{range .IPv4}}<div><button class="lx-copy" type="button">{{.}}</button></div>{{else}}none while {{.Status.Word}}{{end}}</dd>
   <dt>UID base</dt><dd>{{if .UIDBase}}<button class="lx-copy" type="button">{{.UIDBase}}</button>{{else}}assigned at first start{{end}}</dd>
   <dt>Memory</dt><dd>{{.Memory}}</dd>
-  <dt>Snapshots</dt><dd>{{.SnapshotCount}}</dd>
   <dt>Created</dt><dd>{{template "when" .Created}}</dd>
   <dt>Privileged</dt><dd>{{.Privileged}}</dd>
 </dl>

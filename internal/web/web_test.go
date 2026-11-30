@@ -641,7 +641,8 @@ func TestSnapshotsTab(t *testing.T) {
 	}
 	w.post(alice, path, path)
 	page := w.get(alice, path+"?did=snapshot&snap=snap1")
-	has(t, page, "Snapshot snap1 of db-01 created.", `<button class="lx-copy" type="button">snap0</button>`, `snap1`, `<td class="lx-num">12 MiB</td>`, `<th class="lx-num">Size</th>`)
+	has(t, page, "Snapshot snap1 of db-01 created.", `<button class="lx-copy" type="button">snap0</button>`, `snap1`, `<td class="lx-num">12 MiB</td>`,
+		`<th>Name</th><th>Instance</th><th>Created</th><th class="lx-num">Size</th>`, `</button></td><td>db-01</td>`)
 	has(t, w.get(alice, "/p/alice/instances/db-01"), "Deletes db-01, its disk and its 2 snapshots (24 MiB). This cannot be undone.")
 	has(t, w.get(alice, path+"?q=snap1"), "snap1")
 	lacks(t, w.get(alice, path+"?q=snap1"), `">snap0</button>`)
@@ -652,10 +653,15 @@ func TestConfigTabShowsThePolicyFixedSettings(t *testing.T) {
 	w := newWorld(t)
 	w.launch(alice, "alice", "web-01", 1<<30)
 	got := w.get(alice, "/p/alice/instances/web-01/config")
+	lacks(t, got, `class="lx-cmd"`)
 	has(t, got, `<dt>limits.memory</dt><dd>1GiB</dd>`, `<dt>security.privileged</dt><dd>false</dd>`,
 		`<dt>security.idmap.isolated</dt><dd>true</dd>`, `<dt>security.nesting</dt><dd>false</dd>`,
 		`The three security settings are fixed by project policy. Only your operator can change them.`,
 		`<li aria-current="page">config</li>`)
+	// The note is part of the tab body: it comes after the tabs.
+	if strings.Index(got.body, `class="lx-callout"`) < strings.Index(got.body, `class="lx-tabs"`) {
+		t.Error("the policy note is above the tabs")
+	}
 }
 
 func TestVolumesIsAnEmptyState(t *testing.T) {
@@ -682,7 +688,7 @@ func TestFilterIsInTheAddress(t *testing.T) {
 	x := w.get(alice, `/p/alice/instances?q=%22%3E%3Cscript%3Ealert(1)%3C/script%3E`)
 	lacks(t, x, "<script>alert")
 	has(t, w.get(alice, "/p/alice/activity?q=db-01"), "db-01")
-	lacks(t, w.get(alice, "/p/alice/activity?q=db-01"), `>web-01</a>`)
+	lacks(t, w.get(alice, "/p/alice/activity?q=db-01"), `<td>web-01</td>`)
 }
 
 func TestUnknownInstanceIsA404InsideTheShell(t *testing.T) {

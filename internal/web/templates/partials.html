@@ -36,6 +36,6 @@
   <thead><tr><th>When</th><th>Action</th><th>Instance</th><th>By</th></tr></thead>
   <tbody>
   {{- range .}}
-    <tr><td>{{template "when" .When}}</td><td>{{.Action}}{{if .Failed}}<span class="lx-sub">{{.Failed}}</span>{{end}}</td><td>{{if .Href}}<a class="lx-name" href="{{.Href}}">{{.Instance}}</a>{{else}}{{.Instance}}{{end}}</td><td>{{.By}}</td></tr>
+    <tr><td>{{template "when" .When}}</td><td>{{.Action}}{{if .Failed}}<span class="lx-sub">{{.Failed}}</span>{{end}}</td><td>{{.Instance}}</td><td>{{.By}}</td></tr>
   {{- end}}
   </tbody></table></div>{{end}}

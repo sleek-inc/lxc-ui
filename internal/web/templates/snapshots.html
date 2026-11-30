@@ -2,10 +2,10 @@
 {{if .Rows}}{{template "filter" .}}
 <form class="lx-filter" method="post" action="{{.Self}}">{{template "csrf" .}}<button class="lx-btn" type="submit">Create snapshot</button></form>
 <div class="lx-table-wrap"><table class="lx-table">
-  <thead><tr><th>Name</th><th>Created</th><th class="lx-num">Size</th></tr></thead>
+  <thead><tr><th>Name</th><th>Instance</th><th>Created</th><th class="lx-num">Size</th></tr></thead>
   <tbody>
   {{- range .Rows}}
-    <tr><td><button class="lx-copy" type="button">{{.Name}}</button></td><td>{{template "when" .Created}}</td><td class="lx-num">{{.Size}}</td></tr>
+    <tr><td><button class="lx-copy" type="button">{{.Name}}</button></td><td>{{.Instance}}</td><td>{{template "when" .Created}}</td><td class="lx-num">{{.Size}}</td></tr>
   {{- end}}
   </tbody></table></div>
 {{template "cmd" .Command}}
