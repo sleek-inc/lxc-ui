@@ -2,7 +2,7 @@
 #
 # lxc-ui installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.1.0/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.1.1/install.sh | sudo bash
 #
 # This script is pinned to one release tag and installs exactly that release.
 # It is idempotent: every step looks at the machine first and changes only
@@ -28,7 +28,7 @@
 set -euo pipefail
 umask 022
 
-LXCUI_TAG="v0.1.0"
+LXCUI_TAG="v0.1.1"
 LXCUI_REPO="sleek-inc/lxc-ui"
 RELEASE_URL="https://github.com/${LXCUI_REPO}/releases/download/${LXCUI_TAG}"
 

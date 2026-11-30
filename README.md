@@ -38,7 +38,7 @@ browser ── Cloudflare Access ── cloudflared ── lxc-ui ────�
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.1.0/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.1.1/install.sh | sudo bash
 ```
 
 The URL is pinned to a release tag, and the script installs exactly that release after checking its SHA-256. It asks for three things: the hostname, the first admin's email, and the API token. It is idempotent: run it again and it repairs drift and changes nothing else.
@@ -60,7 +60,7 @@ Paste this into Claude Code on the host:
 ```text
 Install lxc-ui on this machine. I have sudo.
 
-1. Fetch https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.1.0/install.sh and read it. Tell me in a few lines what it will change before you run anything.
+1. Fetch https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.1.1/install.sh and read it. Tell me in a few lines what it will change before you run anything.
 2. Ask me for three things: the hostname to serve on, the first admin's email, and a Cloudflare API token scoped to Cloudflare Tunnel: Edit, Access: Apps and Policies: Edit and Access: Organizations, Identity Providers, and Groups: Read on the account, and Zone: Read and DNS: Edit for that zone. If I do not have a token, walk me through creating one. Do not echo the token or write it to a file.
 3. Run the installer with those answers. Do not perform by hand any step the installer performs. If a step fails, show me the step and its output, then stop.
 4. Run `sudo lxc-uictl verify` and show me every line. If any check fails, the install is not complete. Say so and help me fix that check only.
@@ -106,7 +106,7 @@ Audience, issuer and expiry handling of the token cannot be probed on a live hos
 - No in-browser console. Use `incus exec` on the host.
 - Volumes is an empty state.
 - The storage pool is the `dir` driver, which has no per-instance disk quota. Limits cover instances and memory.
-- `lxc-uictl upgrade` replaces binaries and the kit. A release that changes a systemd unit is installed by re-running its pinned installer.
+- `lxc-uictl upgrade` replaces binaries and the kit. A release that changes a systemd unit, the firewall table or an install step is installed by re-running its pinned installer.
 - Debian and Ubuntu only.
 
 ## Development
@@ -117,7 +117,7 @@ go test ./...                 # unit, handler and verify tests, against a fake I
 bash tests/install_test.sh    # the installer, against stand-in commands in a scratch root
 tests/live/run.sh debian:13   # a real install in a disposable container: systemd, Incus, apt, the firewall
 shellcheck install.sh scripts/*.sh tests/install_test.sh tests/live/*.sh
-scripts/release.sh v0.1.0     # reproducible build into dist/ with SHA256SUMS
+scripts/release.sh v0.1.1     # reproducible build into dist/ with SHA256SUMS
 ```
 
 ```
