@@ -61,7 +61,10 @@ for _ in $(seq 1 120); do
 	sleep 2
 done
 if [[ "${state}" != running && "${state}" != degraded ]]; then
-	echo "systemd did not come up in ${image} (state: ${state:-none})" >&2
+	echo "systemd did not come up in ${image} within four minutes." >&2
+	echo "The container installs systemd with apt first; if the distribution's archive is slow or unreachable, that is where it stops." >&2
+	echo "For Ubuntu, try another official mirror: LXCUI_LIVE_UBUNTU_MIRROR=http://azure.archive.ubuntu.com/ubuntu" >&2
+	docker top "${name}" -o pid,etime,args 2>/dev/null | tail -n 4 >&2 || true
 	exit 1
 fi
 echo "${image}: systemd is ${state}"

@@ -83,4 +83,7 @@ jobs:
       - name: Install, verify, repair and attack on a real machine
         env:
           IMAGE: ${{ matrix.image }}
+          # The stock Ubuntu image points at archive.ubuntu.com, which was
+          # unreachable when this job first ran. The runners sit in Azure.
+          LXCUI_LIVE_UBUNTU_MIRROR: http://azure.archive.ubuntu.com/ubuntu
         run: tests/live/run.sh "${IMAGE}"
