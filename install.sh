@@ -199,51 +199,57 @@ fetch() {
 }
 
 # install_if_changed SRC DEST MODE: copy a file unless it is already there.
-# Returns 0 if it wrote, 1 if nothing changed.
+# Returns 0 if it wrote, 1 if nothing changed. A copy that fails stops the
+# install: callers test the result, so `set -e` would not.
 install_if_changed() {
 	if [[ -f "$2" ]] && cmp -s "$1" "$2"; then
 		return 1
 	fi
-	install -D -m "$3" "$1" "$2"
+	install -D -m "$3" "$1" "$2" || die "could not install ${2#"${ROOT}"}."
+	return 0
 }
 
 # verify_release DIR ARCH: check the three downloaded assets against the
 # release manifest, then every file inside the kit archive. Nothing from DIR
 # is installed unless this returns 0.
+#
+# Every step checks its own status. This function is called as
+# `verify_release … || die`, and in that position bash ignores `set -e` for
+# the whole body, subshells included.
 verify_release() {
-	local dir="$1" arch="$2" want
-	(
-		cd "${dir}"
-		grep -E "^[0-9a-f]{64}  (lxc-ui_linux_${arch}|lxc-uictl_linux_${arch}|lxc-ui-kit\.tar\.gz)\$" SHA256SUMS >assets.sum || true
-		[[ "$(wc -l <assets.sum)" -eq 3 ]] || {
-			echo "the release manifest does not list the three assets for ${arch}" >&2
-			exit 1
-		}
-		sha256sum --check --strict --quiet assets.sum
-	) || return 1
+	local dir="$1" arch="$2" want have
+	if [[ ! -s "${dir}/SHA256SUMS" ]]; then
+		echo "the release manifest is missing or empty" >&2
+		return 1
+	fi
+	grep -E "^[0-9a-f]{64}  (lxc-ui_linux_${arch}|lxc-uictl_linux_${arch}|lxc-ui-kit\.tar\.gz)\$" "${dir}/SHA256SUMS" >"${dir}/assets.sum" || true
+	if [[ "$(wc -l <"${dir}/assets.sum")" -ne 3 ]]; then
+		echo "the release manifest does not list the three assets for ${arch}" >&2
+		return 1
+	fi
+	(cd "${dir}" && sha256sum --check --strict --quiet assets.sum) || return 1
 
-	rm -rf "${dir}/unpack"
-	mkdir "${dir}/unpack"
+	rm -rf "${dir}/unpack" || return 1
+	mkdir "${dir}/unpack" || return 1
 	tar -xzf "${dir}/lxc-ui-kit.tar.gz" -C "${dir}/unpack" --no-same-owner --no-same-permissions || return 1
 	# Only plain files, and only the ones the manifest names.
 	if [[ -n "$(find "${dir}/unpack" -mindepth 1 ! -type f ! -type d -print -quit)" ]]; then
 		echo "the kit archive holds something that is not a plain file" >&2
 		return 1
 	fi
-	(
-		cd "${dir}/unpack"
-		grep -E '^[0-9a-f]{64}  (kit|deploy)/[A-Za-z0-9._/-]+$' ../SHA256SUMS >../files.sum || true
-		[[ -s ../files.sum ]] || {
-			echo "the release manifest lists no kit files" >&2
-			exit 1
-		}
-		sha256sum --check --strict --quiet ../files.sum
-		want="$(cut -c67- ../files.sum | LC_ALL=C sort)"
-		[[ "$(find . -type f | sed 's|^\./||' | LC_ALL=C sort)" == "${want}" ]] || {
-			echo "the kit archive holds files the release manifest does not list" >&2
-			exit 1
-		}
-	) || return 1
+	grep -E '^[0-9a-f]{64}  (kit|deploy)/[A-Za-z0-9._/-]+$' "${dir}/SHA256SUMS" >"${dir}/files.sum" || true
+	if [[ ! -s "${dir}/files.sum" ]]; then
+		echo "the release manifest lists no kit files" >&2
+		return 1
+	fi
+	(cd "${dir}/unpack" && sha256sum --check --strict --quiet ../files.sum) || return 1
+	want="$(cut -c67- "${dir}/files.sum" | LC_ALL=C sort)" || return 1
+	have="$(cd "${dir}/unpack" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)" || return 1
+	if [[ "${have}" != "${want}" ]]; then
+		echo "the kit archive holds files the release manifest does not list" >&2
+		return 1
+	fi
+	return 0
 }
 
 # ask VAR PROMPT [secret]: take a value from the environment, or ask for it
@@ -410,7 +416,7 @@ EOF
 ensure_subid() {
 	local file="$1"
 	if [[ "$(subid_state "${ROOT}${file}")" == "absent" ]]; then
-		printf 'root:%s:%s\n' "${SUBID_BASE}" "${SUBID_COUNT}" >>"${ROOT}${file}"
+		printf 'root:%s:%s\n' "${SUBID_BASE}" "${SUBID_COUNT}" >>"${ROOT}${file}" || die "could not write ${file}."
 		did "${file}: root:${SUBID_BASE}:${SUBID_COUNT}"
 		return 0
 	fi

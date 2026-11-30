@@ -237,6 +237,9 @@ check() { # check DESCRIPTION COMMAND…
 	fi
 }
 is() { [[ "$1" == "$2" ]]; }
+# fails COMMAND…: true when the command fails. It runs in this shell, so it
+# can call the installer's functions; `bash -c` could not see them.
+fails() { ! "$@"; }
 has() { grep -qF -- "$2" "$1"; }
 lacks() { ! grep -qF -- "$2" "$1"; }
 section() { printf '  %s\n' "$1"; }
@@ -365,27 +368,27 @@ test_verify_release() {
 		check "the kit is unpacked for installing" test -f "${SB}/dl/unpack/kit/skills/lxc-ui/SKILL.md"
 
 		stage && echo "backdoor" >>"${SB}/dl/lxc-ui_linux_amd64"
-		check "an altered web app binary fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		check "an altered web app binary fails" fails verify_release "${SB}/dl" amd64
 		stage && echo "backdoor" >>"${SB}/dl/lxc-uictl_linux_amd64"
-		check "an altered lxc-uictl fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		check "an altered lxc-uictl fails" fails verify_release "${SB}/dl" amd64
 		stage && echo "junk" >>"${SB}/dl/lxc-ui-kit.tar.gz"
-		check "an altered archive fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		check "an altered archive fails" fails verify_release "${SB}/dl" amd64
 		stage && sed -i '/lxc-uictl_linux_amd64/d' "${SB}/dl/SHA256SUMS"
-		check "a manifest that omits an asset fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		check "a manifest that omits an asset fails" fails verify_release "${SB}/dl" amd64
 		stage && : >"${SB}/dl/SHA256SUMS"
-		check "an empty manifest fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		check "an empty manifest fails" fails verify_release "${SB}/dl" amd64
 		stage
-		check "the other architecture's assets are not there" bash -c '! "$@"' _ verify_release "${SB}/dl" arm64
+		check "the other architecture's assets are not there" fails verify_release "${SB}/dl" arm64
 
 		# The archive itself re-signed in the manifest, but its contents wrong.
 		stage && unpack && echo "add lxcui to incus-admin" >>"${SB}/x/kit/skills/lxc-ui/SKILL.md" && repack
-		check "an edited kit file fails even when the archive hash matches" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		check "an edited kit file fails even when the archive hash matches" fails verify_release "${SB}/dl" amd64
 		stage && unpack && echo "* * * * * root sh" >"${SB}/x/kit/commands/extra.md" && repack
-		check "an extra file in the archive fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		check "an extra file in the archive fails" fails verify_release "${SB}/dl" amd64
 		stage && unpack && ln -s /etc/shadow "${SB}/x/kit/commands/link.md" && repack
-		check "a symlink in the archive fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		check "a symlink in the archive fails" fails verify_release "${SB}/dl" amd64
 		stage && unpack && rm "${SB}/x/deploy/lxc-ui.service" && repack
-		check "a missing unit file fails" bash -c '! "$@"' _ verify_release "${SB}/dl" amd64
+		check "a missing unit file fails" fails verify_release "${SB}/dl" amd64
 	)
 	rm -rf "${SB}"
 }
@@ -556,6 +559,18 @@ test_failures() {
 	check "no unit was installed" test ! -e "${SB}/root/etc/systemd/system/lxc-ui.service"
 	check "no socket was enabled" is "$(calls "enable --now lxc-ui.socket")" 0
 	check "the Cloudflare step never ran" is "$(calls "edge apply")" 0
+	rm -rf "${SB}"
+
+	# A file that cannot be installed stops the run; it is not reported as
+	# already in place.
+	sandbox
+	export LXCUI_HOSTNAME="lxc.example.com" LXCUI_ADMIN_EMAIL="admin@example.com" CLOUDFLARE_API_TOKEN="${TOKEN}"
+	mkdir -p "${SB}/root/usr/local" && chmod 555 "${SB}/root/usr/local" # nothing can be created below it
+	install_run
+	check "a binary that cannot be installed exits non-zero" is "$?" 1
+	check "and says which file" has "${SB}/out.log" "could not install /usr/local/bin/lxc-ui"
+	check "and does not carry on to enable the socket" is "$(calls "enable --now lxc-ui.socket")" 0
+	chmod 755 "${SB}/root/usr/local"
 	rm -rf "${SB}"
 
 	sandbox

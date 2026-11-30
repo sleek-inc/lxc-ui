@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+#
+# A real install in a disposable container: real systemd as PID 1, real apt
+# and package signing keys, a real Incus daemon, the release binaries built
+# from this tree, the real firewall table. See inside.sh for what is checked.
+#
+#   tests/live/run.sh [debian:13|ubuntu:24.04]
+#
+# Needs Docker and Go. The container is not --privileged. It gets
+# CAP_SYS_ADMIN, CAP_NET_ADMIN and CAP_SYS_PTRACE inside its own namespaces
+# (systemd and Incus need to mount and to create bridges; root needs ptrace to
+# see which process owns a socket), a private cgroup namespace, and is removed
+# when the run ends. Nothing is left on the machine that runs it.
+#
+# Two things cannot be real here and are stood in for: the release download
+# (the files come from ./dist; the SHA-256 check on them is the real one) and
+# the Cloudflare side (config files are written by hand, the tunnel unit is
+# not started). No instance is started either, so what happens inside a
+# running container is not covered.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+image="${1:-debian:13}"
+name="lxcui-live-$$"
+tag="$(sed -n 's/^LXCUI_TAG="\(.*\)"$/\1/p' install.sh)"
+
+scripts/release.sh "${tag}" >/dev/null
+work="$(mktemp -d)"
+CGO_ENABLED=0 go test -c -o "${work}/ctl.test" ./internal/ctl
+cleanup() {
+	docker rm -f "${name}" >/dev/null 2>&1 || true
+	rm -rf "${work}"
+}
+trap cleanup EXIT
+
+docker run -d --name "${name}" \
+	--cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE \
+	--security-opt apparmor=unconfined --security-opt seccomp=unconfined \
+	--cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:exec --stop-signal SIGRTMIN+3 \
+	-v "${PWD}:/repo:ro" -v "${work}/ctl.test:/ctl.test:ro" "${image}" \
+	bash -c 'export DEBIAN_FRONTEND=noninteractive
+		apt-get update -q >/dev/null &&
+		apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus procps curl ca-certificates util-linux >/dev/null 2>&1
+		mount -o remount,rw /sys/fs/cgroup
+		mount -o remount,rw /proc/sys 2>/dev/null
+		exec /sbin/init' >/dev/null
+
+state=""
+for _ in $(seq 1 120); do
+	state="$(docker exec "${name}" systemctl is-system-running 2>/dev/null || true)"
+	if [[ "${state}" == running || "${state}" == degraded ]]; then break; fi
+	sleep 2
+done
+if [[ "${state}" != running && "${state}" != degraded ]]; then
+	echo "systemd did not come up in ${image} (state: ${state:-none})" >&2
+	exit 1
+fi
+echo "${image}: systemd is ${state}"
+docker exec "${name}" /repo/tests/live/inside.sh
