@@ -325,11 +325,30 @@ install_key() {
 	rm -f "${tmp}"
 }
 
+# incus_package: the distribution's own package that carries the daemon, if
+# it has one. incus-base is Incus without the virtual machine stack, which
+# lxc-ui does not use.
+incus_package() {
+	local pkg
+	for pkg in incus-base incus; do
+		if apt-cache policy "${pkg}" 2>/dev/null | grep -q 'Candidate: [0-9]'; then
+			printf '%s\n' "${pkg}"
+			return 0
+		fi
+	done
+	return 1
+}
+
 phase_packages() {
 	phase 2 "Packages"
-	local missing=() codename dpkg_arch
+	local missing=() codename dpkg_arch pkg
 	have gpg || missing+=(gnupg)
 	have nft || missing+=(nftables)
+	# Incus only recommends these two, and --no-install-recommends skips
+	# them. Without dnsmasq it cannot create a bridge; AppArmor confines
+	# every container.
+	have dnsmasq || missing+=(dnsmasq-base)
+	have apparmor_parser || missing+=(apparmor)
 	[[ -e "${ROOT}/etc/ssl/certs/ca-certificates.crt" ]] || missing+=(ca-certificates)
 	if ((${#missing[@]} > 0)) || ! have incus || ! have cloudflared; then
 		apt-get update -q
@@ -338,14 +357,14 @@ phase_packages() {
 		apt_install "${missing[@]}"
 		did "installed ${missing[*]}"
 	fi
-	ok "gnupg, nftables, ca-certificates"
+	ok "gnupg, nftables, dnsmasq, apparmor, ca-certificates"
 
 	if have incus; then
 		ok "incus $(incus version 2>/dev/null | awk '/Client/ { print $NF }' || true)"
 	else
-		if apt-cache policy incus 2>/dev/null | grep -q 'Candidate: [0-9]'; then
-			apt_install incus
-			did "installed incus from the distribution's own repository"
+		if pkg="$(incus_package)"; then
+			apt_install "${pkg}"
+			did "installed ${pkg} from the distribution's own repository"
 		else
 			codename="$(os_field VERSION_CODENAME)"
 			dpkg_arch="$(dpkg --print-architecture)"

@@ -293,17 +293,31 @@ func TestAliceCannotCrossIntoBobOrOutOfPolicy(t *testing.T) {
 			return alice.PutProfile(ctx, "alice", "default", incus.Profile{Config: map[string]string{"security.privileged": "true"}})
 		},
 	}
+	// Reaching outside the certificate's project is a 403. Breaking the
+	// project's own policy is refused with the rule named in the message;
+	// Incus reports those with code 500.
+	policy := map[string]string{
+		"privileged container": "Privileged containers are forbidden", "container sharing the default uid map": "Non-isolated containers are forbidden",
+		"nested container": "nesting is forbidden", "raw.lxc config": "low-level config", "host path / as a disk": "not backed by a pool",
+		"NIC on bob's bridge": "Network not allowed in project", "raw block device": "are forbidden", "default profile made privileged": "forbidden",
+	}
 	for name, attack := range forbidden {
 		err := attack()
-		if err == nil {
+		rule, isPolicy := policy[name]
+		switch {
+		case err == nil:
 			t.Errorf("%s: succeeded", name)
-		} else if !incus.IsForbidden(err) {
+		case !incus.IsRefused(err):
+			t.Errorf("%s: failed, but the daemon did not refuse it: %v", name, err)
+		case isPolicy && !strings.Contains(err.Error(), rule):
+			t.Errorf("%s: refused without naming the rule %q: %v", name, rule, err)
+		case !isPolicy && !incus.IsForbidden(err):
 			t.Errorf("%s: refused, but not with 403: %v", name, err)
 		}
 	}
-	// Lists in someone else's project are empty rather than an error.
-	if list, err := alice.Instances(ctx, "bob"); err != nil || len(list) != 0 {
-		t.Errorf("alice lists bob's instances: %v, %v", list, err)
+	// A list in someone else's project shows nothing, by error or by being empty.
+	if list, err := alice.Instances(ctx, "bob"); err == nil && len(list) != 0 {
+		t.Errorf("alice lists bob's instances: %v", list)
 	}
 	if ps, err := alice.Projects(ctx); err != nil || len(ps) != 1 || ps[0].Name != "alice" {
 		t.Errorf("alice sees projects %+v, %v", ps, err)

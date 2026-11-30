@@ -4,8 +4,10 @@
 // TLS listener that authenticates client certificates against a trust store
 // (the tenant path), and it enforces the parts of project policy that lxc-ui
 // relies on: project scoping of restricted certificates, the restricted.*
-// rules, and limits. Its behaviour follows the Incus documentation and, for
-// status codes, the daemon's source. It is not Incus: a test that passes here
+// rules, and limits. Its behaviour follows the Incus documentation, and its
+// status codes and messages follow what Incus 6.0.4 answered to the same
+// requests in TestLiveIncus: 403 for a certificate outside its projects, 500
+// with a message naming the rule for a policy or limit violation. It is not Incus: a test that passes here
 // shows that lxc-ui sends the right requests and reacts correctly to the
 // answers the documentation promises, and nothing about a real kernel.
 //
@@ -610,7 +612,7 @@ func (d *Daemon) putProfile(w http.ResponseWriter, r *http.Request, c caller) *a
 		body.Devices = map[string]map[string]string{}
 	}
 	if e := d.checkPolicy(pname, body.Config, body.Devices, false); e != nil {
-		return e
+		return fail(e.code, "Failed checking if profile update allowed: %s", e.msg)
 	}
 	body.Name = name
 	p.profiles[name] = &body
@@ -852,18 +854,18 @@ func (d *Daemon) checkPolicy(pname string, cfg map[string]string, devs map[strin
 	}
 	privilege := get("restricted.containers.privilege", "unprivileged")
 	if truthy(cfg["security.privileged"]) && privilege != "allow" && !d.faults.AllowPrivileged {
-		return fail(403, "Privileged containers are forbidden")
+		return fail(500, `Invalid value "true" for config "security.privileged" of project %q: Privileged containers are forbidden`, pname)
 	}
 	if isInstance && privilege == "isolated" && !truthy(cfg["security.idmap.isolated"]) && !d.faults.AllowPrivileged {
-		return fail(403, "Non-isolated containers are forbidden")
+		return fail(500, `Non-isolated containers are forbidden of project %q ("security.idmap.isolated" must be set to "true")`, pname)
 	}
 	if truthy(cfg["security.nesting"]) && get("restricted.containers.nesting", "block") != "allow" {
-		return fail(403, "Container nesting is forbidden")
+		return fail(500, `Invalid value "true" for config "security.nesting" of project %q: Container nesting is forbidden`, pname)
 	}
 	if get("restricted.containers.lowlevel", "block") != "allow" {
 		for k := range cfg {
 			if strings.HasPrefix(k, "raw.") || k == "security.devlxc.images" || k == "security.syscalls.allow" {
-				return fail(403, "Use of low-level config %q on containers of project %q is forbidden", k, pname)
+				return fail(500, "Use of low-level config %q of project %q is forbidden", k, pname)
 			}
 		}
 	}
@@ -872,12 +874,12 @@ func (d *Daemon) checkPolicy(pname string, cfg map[string]string, devs map[strin
 		case "disk":
 			mode := get("restricted.devices.disk", "managed")
 			if mode == "block" || (mode == "managed" && dev["pool"] == "" && !d.faults.AllowHostDisk) {
-				return fail(403, "Disk devices are forbidden unless a managed pool is used (device %q)", name)
+				return fail(500, "Invalid device %q of project %q: Attaching disks not backed by a pool is forbidden", name, pname)
 			}
 		case "nic":
 			mode := get("restricted.devices.nic", "managed")
 			if mode == "block" || (mode == "managed" && dev["network"] == "") {
-				return fail(403, "Network devices must have the \"network\" property set (device %q)", name)
+				return fail(500, "Invalid device %q of project %q: Only managed network devices are allowed", name, pname)
 			}
 			if allowed := pc["restricted.networks.access"]; allowed != "" && mode != "allow" {
 				ok := false
@@ -885,14 +887,14 @@ func (d *Daemon) checkPolicy(pname string, cfg map[string]string, devs map[strin
 					ok = ok || strings.TrimSpace(n) == dev["network"]
 				}
 				if !ok {
-					return fail(403, "Network %q is not allowed in project %q", dev["network"], pname)
+					return fail(500, "Invalid device %q of project %q: Network not allowed in project", name, pname)
 				}
 			}
 			if d.networks[dev["network"]] == nil {
 				return fail(400, "Network %q does not exist", dev["network"])
 			}
 		default:
-			return fail(403, "Devices of type %q are forbidden (device %q)", dev["type"], name)
+			return fail(500, "Invalid device %q of project %q: Devices of type %q are forbidden", name, pname, dev["type"])
 		}
 	}
 	return nil
@@ -917,7 +919,7 @@ func (d *Daemon) checkLimits(p *project, adding *instance) *apiError {
 		if lim.MemoryBytes != limits.Unlimited {
 			v := cfg["limits.memory"]
 			if v == "" {
-				return fail(400, "Instance %q in project has no \"limits.memory\" config, either directly or via a profile", in.name)
+				return fail(500, "Failed getting usage of project entities: Instance %q in project has no \"limits.memory\" config, either directly or via a profile", in.name)
 			}
 			b, err := limits.ParseSize(v)
 			if err != nil {
@@ -927,10 +929,10 @@ func (d *Daemon) checkLimits(p *project, adding *instance) *apiError {
 		}
 	}
 	if lim.Instances != limits.Unlimited && count > lim.Instances {
-		return fail(400, "Reached maximum number of instances of type \"container\" in project")
+		return fail(500, "Reached maximum number of instances of type \"container\" in project")
 	}
 	if lim.MemoryBytes != limits.Unlimited && memory > lim.MemoryBytes {
-		return fail(400, "Reached maximum aggregate value %q for \"limits.memory\" in project", p.cfg["limits.memory"])
+		return fail(500, "Reached maximum aggregate value %q for \"limits.memory\" in project", p.cfg["limits.memory"])
 	}
 	return nil
 }
@@ -994,11 +996,18 @@ func (d *Daemon) listInstances(w http.ResponseWriter, r *http.Request, c caller)
 		sync200(w, out)
 		return nil
 	}
-	// A list in a project the caller may not use is empty, not an error.
-	if p, pn, e := d.scoped(r, c); e == nil {
-		for _, n := range sortedKeys(p.instances) {
-			out = append(out, d.instanceJSON(p, pn, p.instances[n]))
-		}
+	p, pn, e := d.scoped(r, c)
+	if e == errForbidden {
+		// Incus 6.0.4 answers a list in a project the certificate may not
+		// use with this error. Later versions may answer with an empty list;
+		// lxc-ui accepts either.
+		return fail(500, "User does not have permissions for project %q", pn)
+	}
+	if e != nil {
+		return e
+	}
+	for _, n := range sortedKeys(p.instances) {
+		out = append(out, d.instanceJSON(p, pn, p.instances[n]))
 	}
 	sync200(w, out)
 	return nil
@@ -1040,7 +1049,7 @@ func (d *Daemon) createInstance(w http.ResponseWriter, r *http.Request, c caller
 	}
 	cfg, devs := d.expand(p, in)
 	if e := d.checkPolicy(pname, cfg, devs, true); e != nil {
-		return e
+		return fail(e.code, "Failed checking if instance creation allowed: %s", e.msg)
 	}
 	if e := d.checkLimits(p, in); e != nil {
 		return e

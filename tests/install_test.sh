@@ -105,13 +105,17 @@ S
 echo "apt-get $*" >>"${LXCUI_SB}/calls.log"
 if [[ "$1" == install ]]; then
 	for p in "$@"; do
-		case "${p}" in incus | cloudflared | gnupg | nftables) touch "${LXCUI_SB}/state/have-${p}" ;; esac
+		case "${p}" in
+		incus | incus-base) touch "${LXCUI_SB}/state/have-incus" ;;
+		cloudflared | gnupg | nftables | dnsmasq-base | apparmor) touch "${LXCUI_SB}/state/have-${p}" ;;
+		esac
 	done
 fi
 S
 	shim apt-cache <<'S'
 #!/usr/bin/env bash
-if [[ "$(cat "${LXCUI_SB}/state/incus-candidate")" == none ]]; then echo "  Candidate: (none)"; else echo "  Candidate: 6.0.4-2"; fi
+# state/incus-candidate lists the packages the pretend distribution carries.
+if grep -qx "$2" "${LXCUI_SB}/state/incus-candidate"; then echo "  Candidate: 6.0.4-2"; else echo "  Candidate: (none)"; fi
 S
 	shim systemctl <<'S'
 #!/usr/bin/env bash
@@ -190,7 +194,11 @@ load() {
 	own() { echo "chown $*" >>"${SB}/calls.log"; }
 	have() {
 		case "$1" in
-		incus | cloudflared | gpg | nft) [[ -e "${SB}/state/have-${1/gpg/gnupg}" || -e "${SB}/state/have-${1/nft/nftables}" || -e "${SB}/state/have-$1" ]] ;;
+		incus | cloudflared) [[ -e "${SB}/state/have-$1" ]] ;;
+		gpg) [[ -e "${SB}/state/have-gnupg" ]] ;;
+		nft) [[ -e "${SB}/state/have-nftables" ]] ;;
+		dnsmasq) [[ -e "${SB}/state/have-dnsmasq-base" ]] ;;
+		apparmor_parser) [[ -e "${SB}/state/have-apparmor" ]] ;;
 		*) command -v "$1" >/dev/null 2>&1 ;;
 		esac
 	}
@@ -392,6 +400,7 @@ test_full_run() {
 	check "the Zabbly suite is this distribution's codename" has "${root}/etc/apt/sources.list.d/zabbly-incus-lts-7.0.sources" "Suites: trixie"
 	check "cloudflared came from the pinned Cloudflare repository" has "${root}/etc/apt/sources.list.d/cloudflared.list" "signed-by=/usr/share/keyrings/cloudflare-main.gpg"
 	check "incus was installed" has "${log}" "apt-get install -y --no-install-recommends incus"
+	check "what incus only recommends is installed too" has "${log}" "apt-get install -y --no-install-recommends gnupg nftables dnsmasq-base apparmor"
 	check "cloudflared was installed" has "${log}" "apt-get install -y --no-install-recommends cloudflared"
 	# Engine
 	check "root got a subuid range" has "${root}/etc/subuid" "root:1000000:1000000000"
@@ -483,10 +492,18 @@ test_native_incus_and_existing_engine() {
 	rm -rf "${SB}"
 
 	sandbox
-	echo "available" >"${SB}/state/incus-candidate"
+	echo "incus" >"${SB}/state/incus-candidate"
 	install_run
 	check "the distribution's own incus package is preferred" has "${SB}/calls.log" "apt-get install -y --no-install-recommends incus"
 	check "and the Zabbly key is never fetched" is "$(calls "curl https://pkgs.zabbly.com")" 0
+	rm -rf "${SB}"
+
+	sandbox
+	printf 'incus\nincus-base\n' >"${SB}/state/incus-candidate"
+	install_run
+	check "the containers-only package is chosen where it exists" has "${SB}/calls.log" "apt-get install -y --no-install-recommends incus-base"
+	check "and the virtual machine stack is not pulled in" is "$(grep -cx 'apt-get install -y --no-install-recommends incus' "${SB}/calls.log" || true)" 0
+	check "and the install completes" has "${SB}/out.log" "every check passed"
 	rm -rf "${SB}"
 	unset LXCUI_HOSTNAME LXCUI_ADMIN_EMAIL CLOUDFLARE_API_TOKEN
 }

@@ -560,6 +560,28 @@ func TestEngineRefusalIsShownAndRecorded(t *testing.T) {
 	has(t, w.get(alice, "/p/alice/activity"), `<span class="lx-sub">failed: `)
 }
 
+// Real Incus reports a project policy violation with code 500. The page must
+// show the engine's reason, not claim the engine is unreachable.
+func TestEnginePolicyRefusalIsExplainedNotCalledAnOutage(t *testing.T) {
+	w := newWorld(t)
+	// Someone removed security.idmap.isolated from the project's profile.
+	// The project policy still demands it, so the engine refuses the launch.
+	if err := w.d.Admin().PutProfile(context.Background(), "alice", "default", incus.Profile{
+		Devices: map[string]map[string]string{"root": {"type": "disk", "path": "/", "pool": "default"}}}); err != nil {
+		t.Fatal(err)
+	}
+	p := "/p/alice/instances/new"
+	got := w.post(alice, p, p, "name", "web-01", "image", "debian/13", "memory", "536870912")
+	if got.code != http.StatusUnprocessableEntity {
+		t.Fatalf("policy refusal = %d, want 422", got.code)
+	}
+	has(t, got, `lx-callout lx-callout--danger`, "web-01 was not launched:", "Non-isolated containers are forbidden", "Nothing else was changed.")
+	lacks(t, got, "cannot reach the container engine")
+	if got := w.d.InstanceNames("alice"); len(got) != 0 {
+		t.Fatalf("a refused launch created %v", got)
+	}
+}
+
 func TestDeleteNeedsTheTypedNameCheckedOnTheServer(t *testing.T) {
 	w := newWorld(t)
 	w.launch(alice, "alice", "web-01", 512<<20)

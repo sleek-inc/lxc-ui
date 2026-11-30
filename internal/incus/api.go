@@ -52,8 +52,13 @@ func IsForbidden(err error) bool { return code(err) == http.StatusForbidden }
 // IsConflict reports a 409 from the daemon, such as a name already in use.
 func IsConflict(err error) bool { return code(err) == http.StatusConflict }
 
-// IsRefused reports any 4xx: the daemon understood the request and said no.
-func IsRefused(err error) bool { c := code(err); return c >= 400 && c < 500 }
+// IsRefused reports that the daemon answered the request with an error of its
+// own, as opposed to not being reachable at all. The code alone does not say
+// why: Incus 6.0 answers 403 when a certificate reaches outside its projects,
+// but reports a project policy or limit that forbids the request (privileged
+// container, host path, instance limit) with code 500 and a message that
+// names the rule. Observed on Incus 6.0.4.
+func IsRefused(err error) bool { return code(err) >= 400 }
 
 func code(err error) int {
 	var e *Error
