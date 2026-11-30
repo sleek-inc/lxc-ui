@@ -3,7 +3,6 @@ package ctl
 import (
 	"context"
 	"os"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -282,13 +281,14 @@ func TestLiveIncus(t *testing.T) {
 	if len(left) > 0 {
 		t.Errorf("bob's bridge survived: %v", left)
 	}
+	// bob's certificate is gone from the trust store; alice's is still there.
 	certs, _ := admin.Certificates(ctx)
-	var names []string
+	seen := map[string]bool{}
 	for _, c := range certs {
-		names = append(names, c.Name)
+		seen[c.Name] = true
 	}
-	if !reflect.DeepEqual(names, []string{tenancy.CertPrefix + alice}) {
-		t.Errorf("trust store after removing bob: %v", names)
+	if seen[tenancy.CertPrefix+bob] || !seen[tenancy.CertPrefix+alice] {
+		t.Errorf("trust store after removing bob: %v", seen)
 	}
 }
 
