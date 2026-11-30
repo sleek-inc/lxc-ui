@@ -73,6 +73,8 @@ only_access_fails() {
 	has "$1" "18 passed, 1 failed" && [[ "$(grep -c '^  FAIL  ' "$1")" -eq 1 ]] && grep -q "^  FAIL  ${ACCESS}" "$1"
 }
 app_pid() { systemctl show -p MainPID --value lxc-ui.service; }
+# The snippets given to `bash -c` below call web, csrf and location; those
+# are exported once they are defined.
 as_app() { nsenter -t "$(app_pid)" -m -- setpriv --reuid lxcui --regid lxcui --clear-groups sh -c "$1"; }
 
 section "install.sh, first run ($(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os-release))"
@@ -122,6 +124,104 @@ check "a second tenant add changes nothing" is "$(grep -c '^ok .*(already in pla
 lxc-uictl tenant add bob@example.com >/dev/null 2>&1
 verify /tmp/v1.log
 check "verify with two tenants: only the Access redirect fails" only_access_fails /tmp/v1.log
+
+section "the console on the real engine (tokens signed by a local stand-in for Cloudflare Access)"
+# The machine is told to trust the stand-in: its certificate goes into the
+# trust store and the team domain resolves to 127.0.0.1. Nothing in lxc-ui
+# changes; it fetches the key set and verifies tokens exactly as it would
+# against Cloudflare.
+TEAM="example-team.cloudflareaccess.com"
+AUD="4f1c9a7e2b3d4c5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"
+echo "127.0.0.1 ${TEAM}" >>/etc/hosts
+systemd-run --quiet --unit fakeaccess /fakeaccess serve /run/fakeaccess "${TEAM}"
+for _ in $(seq 1 50); do [[ -s /run/fakeaccess/ca.crt ]] && break; sleep 0.1; done
+cp /run/fakeaccess/ca.crt /usr/local/share/ca-certificates/fakeaccess.crt && update-ca-certificates >/dev/null 2>&1
+command systemctl stop lxc-ui.service 2>/dev/null # the next request starts it again, with the new trust store
+# web EMAIL METHOD PATH [curl options…]: one request through the socket, the
+# way cloudflared makes it. Prints the status; body and headers go to /tmp.
+web() {
+	local token
+	token="$(/fakeaccess token /run/fakeaccess "${TEAM}" "${WEB_AUD:-${AUD}}" "$1")"
+	curl -s -o /tmp/body -D /tmp/headers -w '%{http_code}' --max-time 150 --unix-socket /run/lxc-ui/http.sock \
+		-H "Cf-Access-Jwt-Assertion: ${token}" -H "Origin: ${WEB_ORIGIN:-https://lxc.example.com}" -H "Sec-Fetch-Site: same-origin" \
+		-X "$2" "${@:4}" "http://lxc.example.com$3"
+}
+csrf() { web "$1" GET "$2" >/dev/null && sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' /tmp/body | head -n 1; }
+location() { tr -d '\r' </tmp/headers | sed -n 's/^[Ll]ocation: //p'; }
+A="alice@example.com"
+B="bob@example.com"
+export TEAM AUD
+export -f web csrf location
+
+check "a signed-in tenant lands on their own instance list" bash -c '[[ "$(web "$1" GET /)" == 303 && "$(location)" == /p/alice/instances ]]' _ "${A}"
+check "the list is served from the real project: empty, 0 of 10" bash -c '[[ "$(web "$1" GET /p/alice/instances)" == 200 ]] && grep -q "No instances in project alice" /tmp/body && grep -q "0 of 10" /tmp/body' _ "${A}"
+check "limits come from the real project config" bash -c '[[ "$(web "$1" GET /p/alice/limits)" == 200 ]] && grep -q "0 MiB of 8 GiB" /tmp/body && grep -q "storage pools only" /tmp/body' _ "${A}"
+check "a token for another application is refused" is "$(WEB_AUD=another-application-0123456789 web "${A}" GET /p/alice/instances)" 403
+check "a signed-in person with no project is refused" is "$(web mallory@example.com GET /p/alice/instances)" 403
+check "alice cannot open bob's project" is "$(web "${A}" GET /p/bob/instances)" 403
+check "bob can open his own" is "$(web "${B}" GET /p/bob/instances)" 200
+check "a form post without a token is refused" is "$(web "${A}" POST /p/alice/instances/new -d 'name=web-01&image=alpine/3.22&memory=536870912')" 403
+tok="$(csrf "${A}" /p/alice/instances/new)"
+check "a form post from another origin is refused" is "$(WEB_ORIGIN=https://evil.example web "${A}" POST /p/alice/instances/new -d "csrf=${tok}&name=web-01&image=alpine/3.22&memory=536870912")" 403
+check "an image the console does not offer is refused" is "$(web "${A}" POST /p/alice/instances/new -d "csrf=${tok}&name=web-01&image=evil/1&memory=536870912")" 422
+check "nothing was created by the refused posts" is "$(incus list --project alice -f csv -c n | wc -l)" 0
+
+# Launch through the form. Whether an instance can actually start depends on
+# what this test machine allows; both outcomes are checked.
+code="$(web "${A}" POST /p/alice/instances/new -d "csrf=${tok}&name=web-01&image=alpine/3.22&memory=536870912")"
+STARTED=0
+if [[ "${code}" == 303 && "$(location)" == "/p/alice/instances/web-01?did=launch" ]]; then
+	STARTED=1
+	printf '  ok    launch through the form: web-01 was created from images:alpine/3.22 and started\n'
+else
+	printf '  note  launch through the form answered %s: %s\n' "${code}" "$(grep -o 'web-01 was not launched[^<]*' /tmp/body | head -n 1 | cut -c1-200)"
+	check "the engine's own reason is shown, not an outage message" bash -c 'grep -q "lx-callout--danger" /tmp/body && ! grep -q "cannot reach the container engine" /tmp/body'
+	# Carry on with an instance that exists but is not running.
+	incus delete web-01 --project alice --force >/dev/null 2>&1
+	incus init images:alpine/3.22 web-01 --project alice -c limits.memory=512MiB -c user.lxcui.image=alpine/3.22 >/dev/null 2>&1
+fi
+check "the instance shows on the list" bash -c '[[ "$(web "$1" GET /p/alice/instances)" == 200 ]] && grep -q "/p/alice/instances/web-01\">web-01</a>" /tmp/body && grep -q "1 of 10" /tmp/body' _ "${A}"
+check "its Overview shows the real image, memory limit and uid range" bash -c '[[ "$(web "$1" GET /p/alice/instances/web-01)" == 200 ]] && grep -q "<dd>alpine/3.22</dd>" /tmp/body && grep -q "of 512 MiB" /tmp/body && grep -Eq "class=\"lx-copy\" type=\"button\">1[0-9]{6,}</button>" /tmp/body' _ "${A}"
+check "its Config shows what the project policy fixed" bash -c '[[ "$(web "$1" GET /p/alice/instances/web-01/config)" == 200 ]] && grep -q "<dt>security.idmap.isolated</dt><dd>true</dd>" /tmp/body && grep -q "<dt>limits.memory</dt><dd>512MiB</dd>" /tmp/body' _ "${A}"
+if ((STARTED)); then
+	check "it is running, with an address on alice's own bridge" bash -c 'for _ in $(seq 1 30); do web "$1" GET /p/alice/instances/web-01 >/dev/null; grep -q "lx-status--running" /tmp/body && grep -Eq ">10\.87\.1\.[0-9]+</button>" /tmp/body && exit 0; sleep 2; done; exit 1' _ "${A}"
+	check "the engine gave it its own uid range" bash -c 'b="$(incus config get web-01 volatile.idmap.base --project alice)"; [[ "${b}" -ge 1000000 ]]'
+	check "root inside the instance is an unprivileged uid on the host" bash -c 'pid="$(incus info web-01 --project alice | sed -n "s/^PID: //p")"; [[ "$(awk "/^Uid:/ {print \$2}" "/proc/${pid}/status")" -ge 1000000 ]]'
+	printf '  note  IPv6 on the tenant bridge: disable_ipv6=%s\n' "$(cat /proc/sys/net/ipv6/conf/lxt1/disable_ipv6 2>/dev/null || echo unknown)"
+	# A second tenant's instance, to try to reach across.
+	tokb="$(csrf "${B}" /p/bob/instances/new)"
+	check "bob launches one too" is "$(web "${B}" POST /p/bob/instances/new -d "csrf=${tokb}&name=api-01&image=alpine/3.22&memory=536870912")" 303
+	bob_ip=""
+	for _ in $(seq 1 30); do
+		bob_ip="$(incus list --project bob -f csv -c 4 | sed -n 's/^\(10\.87\.[0-9.]*\).*/\1/p' | head -n 1)"
+		[[ -n "${bob_ip}" ]] && break
+		sleep 2
+	done
+	alice_gw="10.87.1.1"
+	check "bob's instance is on a different bridge (${bob_ip:-no address})" bash -c '[[ "$1" == 10.87.* && "$1" != 10.87.1.* ]]' _ "${bob_ip}"
+	check "alice's instance reaches its own gateway" incus exec web-01 --project alice -- ping -c 1 -W 3 "${alice_gw}"
+	check "alice's instance cannot reach bob's instance" fails incus exec web-01 --project alice -- ping -c 2 -W 2 "${bob_ip}"
+	check "alice's instance cannot reach bob's gateway" fails incus exec web-01 --project alice -- ping -c 2 -W 2 "${bob_ip%.*}.1"
+	check "bob's list does not show alice's instance" bash -c '[[ "$(web "$1" GET /p/bob/instances)" == 200 ]] && ! grep -q web-01 /tmp/body' _ "${B}"
+	tok="$(csrf "${A}" /p/alice/instances/web-01)"
+	check "Stop through the page" bash -c '[[ "$(web "$1" POST /p/alice/instances/web-01 -d "csrf=$2&do=stop")" == 303 ]] && [[ "$(incus list web-01 --project alice -f csv -c s)" == STOPPED ]]' _ "${A}" "${tok}"
+	check "Start through the page" bash -c '[[ "$(web "$1" POST /p/alice/instances/web-01 -d "csrf=$2&do=start")" == 303 ]] && [[ "$(incus list web-01 --project alice -f csv -c s)" == RUNNING ]]' _ "${A}" "${tok}"
+fi
+tok="$(csrf "${A}" /p/alice/instances/web-01/snapshots)"
+check "a snapshot through the page" bash -c '[[ "$(web "$1" POST /p/alice/instances/web-01/snapshots -d "csrf=$2")" == 303 ]] && incus snapshot list web-01 --project alice -f csv | grep -q "^snap0,"' _ "${A}" "${tok}"
+check "the Snapshots tab lists it" bash -c '[[ "$(web "$1" GET /p/alice/instances/web-01/snapshots)" == 200 ]] && grep -q ">snap0</button>" /tmp/body' _ "${A}"
+check "bob cannot delete alice's instance, even with his own valid form token" bash -c 't="$(csrf "$1" /p/bob/instances/new)"; [[ "$(web "$1" POST /p/alice/instances/web-01 -d "csrf=${t}&do=delete&confirm=web-01")" == 403 ]] && incus config show web-01 --project alice >/dev/null' _ "${B}"
+tok="$(csrf "${A}" /p/alice/instances/web-01)"
+check "delete with the wrong name typed is refused" bash -c '[[ "$(web "$1" POST /p/alice/instances/web-01 -d "csrf=$2&do=delete&confirm=web-1")" == 422 ]] && incus config show web-01 --project alice >/dev/null' _ "${A}" "${tok}"
+check "delete with the name typed removes it, running or not, with its snapshot" bash -c '[[ "$(web "$1" POST /p/alice/instances/web-01 -d "csrf=$2&do=delete&confirm=web-01")" == 303 ]] && ! incus config show web-01 --project alice' _ "${A}" "${tok}"
+check "Activity shows who did what" bash -c '[[ "$(web "$1" GET /p/alice/activity)" == 200 ]] && grep -q "<td>delete</td>" /tmp/body && grep -q "<td>snapshot snap0</td>" /tmp/body && grep -q "alice@example.com" /tmp/body && ! grep -q "bob@example.com" /tmp/body' _ "${A}"
+check "the audit log has the same, as JSON lines owned by lxcui" bash -c 'grep -q "\"action\":\"delete\"" /var/log/lxc-ui/audit.log && [[ "$(stat -c %U:%a /var/log/lxc-ui/audit.log)" == lxcui:600 ]]'
+check "and the journal has a copy the app cannot rewrite" bash -c 'journalctl -u lxc-ui.service --no-pager -o cat | grep -q "^audit {.*\"action\":\"delete\""'
+incus delete api-01 --project bob --force >/dev/null 2>&1
+# Put the machine back: no stand-in, no extra trust.
+command systemctl stop fakeaccess.service
+rm -f /usr/local/share/ca-certificates/fakeaccess.crt && update-ca-certificates --fresh >/dev/null 2>&1
+grep -v " ${TEAM}\$" /etc/hosts >/tmp/hosts && cat /tmp/hosts >/etc/hosts # in place: /etc/hosts is a mount here
 check "tenant remove without --confirm changes nothing" bash -c '! lxc-uictl tenant remove bob@example.com && incus project show bob'
 check "tenant remove with the wrong name changes nothing" bash -c '! lxc-uictl tenant remove bob@example.com --confirm alice && incus project show bob'
 check "tenant remove --confirm bob removes the project, bridge and certificate" bash -c 'lxc-uictl tenant remove bob@example.com --confirm bob && ! incus project show bob && ! incus network list -f csv | grep -q "^lxt2," && ! test -e /var/lib/lxc-ui/tenants/bob'

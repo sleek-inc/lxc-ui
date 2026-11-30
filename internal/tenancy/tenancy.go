@@ -178,8 +178,13 @@ func profile(spec Spec, network string) incus.Profile {
 		Devices: map[string]map[string]string{
 			"root": {"type": "disk", "path": "/", "pool": spec.Pool},
 			"eth0": {"type": "nic", "name": "eth0", "network": network,
-				// Stop a container from borrowing another one's MAC or IP.
-				"security.mac_filtering": "true", "security.ipv4_filtering": "true", "security.ipv6_filtering": "true"},
+				// Stop a container from borrowing another one's MAC or IPv4
+				// address. security.ipv6_filtering is left off on purpose:
+				// Incus refuses to start a NIC with it unless the br_netfilter
+				// kernel module is loaded, and tenant bridges carry no IPv6
+				// (ipv6.address=none). Router advertisements from a tenant
+				// bridge are dropped by the host firewall instead.
+				"security.mac_filtering": "true", "security.ipv4_filtering": "true"},
 		},
 	}
 }

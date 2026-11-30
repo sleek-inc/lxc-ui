@@ -16,6 +16,9 @@ table inet lxc-ui {
 		ct state invalid drop
 		iif "lo" accept
 
+		# A container must not be able to act as this host's IPv6 router.
+		iifname { "incusbr0", "lxt*" } icmpv6 type { nd-router-advert, nd-redirect } drop
+
 		# Path MTU discovery, neighbour discovery and ping. These are nft's
 		# own names: "ipv6-icmp" would need /etc/protocols to be present.
 		meta l4proto { icmp, icmpv6 } accept

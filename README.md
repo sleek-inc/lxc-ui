@@ -20,7 +20,7 @@ browser ── Cloudflare Access ── cloudflared ── lxc-ui ────�
 
 ## Requirements
 
-- Debian 12 or later, or Ubuntu 22.04 or later, on x86_64 or aarch64, with systemd and cgroup v2.
+- Debian 13 or Ubuntu 24.04, on x86_64 or aarch64, with systemd and cgroup v2. These two are what the installer is tested on, with the distribution's own Incus 6.0 packages. On Debian 12 and Ubuntu 22.04 the installer takes Incus from the Zabbly repository instead; that path checks the repository's signing key but has not been run end to end.
 - Root access through `sudo`.
 - A domain on Cloudflare with Zero Trust enabled (a team name chosen), and a hostname under it for the console.
 - A Cloudflare API token for the install. It is used once and stored nowhere. Create it under My Profile > API Tokens > Create Custom Token with:
@@ -102,6 +102,7 @@ Audience, issuer and expiry handling of the token cannot be probed on a live hos
 
 ## Not in v0.1
 
+- It has not yet been installed against a real Cloudflare account. The tunnel, the Access application and a login through Access are tested against stand-ins only; see Development.
 - No in-browser console. Use `incus exec` on the host.
 - Volumes is an empty state.
 - The storage pool is the `dir` driver, which has no per-instance disk quota. Limits cover instances and memory.
@@ -131,7 +132,7 @@ deploy/            systemd units, firewall table, Incus preseed
 kit/               the Claude Code skill, commands and agent
 ```
 
-`tests/live/run.sh` needs Docker. It runs `install.sh` as written on Debian 13 or Ubuntu 24.04 with a real systemd and a real Incus daemon, then checks the machine: the units, the sandbox, tenant add and remove, drift and repair, and 25 cross-tenant and policy attacks made with a tenant's own certificate. `lxc-uictl verify` passes 18 of 19 there. The one check it cannot pass is the Access redirect, because the Cloudflare side is the one thing stood in for. No instance is started, so what happens inside a running container is not covered.
+`tests/live/run.sh` needs Docker. It runs `install.sh` as written on Debian 13 or Ubuntu 24.04 with a real systemd and a real Incus daemon, then checks the machine: the units, the sandbox, tenant add and remove, drift and repair, and 25 cross-tenant and policy attacks made with a tenant's own certificate. It then drives the console through its socket: sign in, launch, snapshot, stop, start, delete by typed name. Instances are created but cannot start inside that nested container, so the launch form's refusal path is what gets exercised, and nothing that happens inside a running instance is covered. `lxc-uictl verify` passes 18 of 19 there. The one check it cannot pass is the Access redirect, because Cloudflare is the one thing stood in for: tokens are signed by `tests/live/fakeaccess`, which the test machine is told to trust.
 
 To look at the console without a host, run the development server. It serves the real handlers against the fake daemon, signed in as a test tenant, and exists only in a test file:
 

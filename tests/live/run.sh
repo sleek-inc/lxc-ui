@@ -14,9 +14,9 @@
 #
 # Two things cannot be real here and are stood in for: the release download
 # (the files come from ./dist; the SHA-256 check on them is the real one) and
-# the Cloudflare side (config files are written by hand, the tunnel unit is
-# not started). No instance is started either, so what happens inside a
-# running container is not covered.
+# Cloudflare (config files are written by hand, the tunnel unit is not
+# started, and the tokens the console is driven with are signed by
+# tests/live/fakeaccess, which the test machine is told to trust).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 image="${1:-debian:13}"
@@ -26,6 +26,7 @@ tag="$(sed -n 's/^LXCUI_TAG="\(.*\)"$/\1/p' install.sh)"
 scripts/release.sh "${tag}" >/dev/null
 work="$(mktemp -d)"
 CGO_ENABLED=0 go test -c -o "${work}/ctl.test" ./internal/ctl
+CGO_ENABLED=0 go build -trimpath -o "${work}/fakeaccess" ./tests/live/fakeaccess
 cleanup() {
 	docker rm -f "${name}" >/dev/null 2>&1 || true
 	rm -rf "${work}"
@@ -36,7 +37,7 @@ docker run -d --name "${name}" \
 	--cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE \
 	--security-opt apparmor=unconfined --security-opt seccomp=unconfined \
 	--cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:exec --stop-signal SIGRTMIN+3 \
-	-v "${PWD}:/repo:ro" -v "${work}/ctl.test:/ctl.test:ro" "${image}" \
+	-v "${PWD}:/repo:ro" -v "${work}/ctl.test:/ctl.test:ro" -v "${work}/fakeaccess:/fakeaccess:ro" "${image}" \
 	bash -c 'export DEBIAN_FRONTEND=noninteractive
 		apt-get update -q >/dev/null &&
 		apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus procps curl ca-certificates util-linux >/dev/null 2>&1
