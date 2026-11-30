@@ -6,6 +6,11 @@
 #
 #   tests/live/run.sh [debian:13|ubuntu:24.04]
 #
+# If Ubuntu's main archive is unreachable from where you are, point the test
+# container at another official mirror. apt still checks Ubuntu's signatures:
+#
+#   LXCUI_LIVE_UBUNTU_MIRROR=http://sg.archive.ubuntu.com/ubuntu tests/live/run.sh ubuntu:24.04
+#
 # Needs Docker and Go. The container is not --privileged. It gets
 # CAP_SYS_ADMIN, CAP_NET_ADMIN and CAP_SYS_PTRACE inside its own namespaces
 # (systemd and Incus need to mount and to create bridges; root needs ptrace to
@@ -37,8 +42,12 @@ docker run -d --name "${name}" \
 	--cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE \
 	--security-opt apparmor=unconfined --security-opt seccomp=unconfined \
 	--cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:exec --stop-signal SIGRTMIN+3 \
+	-e "MIRROR=${LXCUI_LIVE_UBUNTU_MIRROR:-}" \
 	-v "${PWD}:/repo:ro" -v "${work}/ctl.test:/ctl.test:ro" -v "${work}/fakeaccess:/fakeaccess:ro" "${image}" \
 	bash -c 'export DEBIAN_FRONTEND=noninteractive
+		if [ -n "${MIRROR}" ] && [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+			sed -i "s|http://archive.ubuntu.com/ubuntu/\{0,1\}|${MIRROR}/|g; s|http://security.ubuntu.com/ubuntu/\{0,1\}|${MIRROR}/|g" /etc/apt/sources.list.d/ubuntu.sources
+		fi
 		apt-get update -q >/dev/null &&
 		apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus procps curl ca-certificates util-linux >/dev/null 2>&1
 		mount -o remount,rw /sys/fs/cgroup
