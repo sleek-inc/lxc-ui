@@ -18,6 +18,9 @@ table inet lxc-ui {
 
 		# Path MTU discovery, neighbour discovery and ping.
 		meta l4proto { icmp, ipv6-icmp } accept
+		# Replies to this host's own DHCPv6 client, which come from a
+		# link-local address and match no tracked connection.
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
 
 		# SSH, on the port it already had.
 		tcp dport { @SSH_PORTS@ } accept

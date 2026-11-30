@@ -103,9 +103,10 @@ func NewTLS(base string, serverCertPEM []byte, cert tls.Certificate) (*API, erro
 		MinVersion:   tls.VersionTLS13,
 		Certificates: []tls.Certificate{cert},
 		// Chain verification is replaced by an exact match on the leaf.
+		// VerifyConnection runs on every handshake, resumed ones included.
 		InsecureSkipVerify: true,
-		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
-			if len(raw) == 0 || !bytes.Equal(raw[0], pinned.Raw) {
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 || !bytes.Equal(cs.PeerCertificates[0].Raw, pinned.Raw) {
 				return errors.New("incus: the daemon presented a certificate other than the pinned one")
 			}
 			return nil
