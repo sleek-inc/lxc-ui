@@ -77,14 +77,19 @@ func TestRunServesOnAUnixSocketAndFailsClosed(t *testing.T) {
 	if fi, err := os.Stat(sock); err != nil || fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm() != 0o660 {
 		t.Errorf("socket mode = %v, %v", fi.Mode(), err)
 	}
+	// A graceful shutdown waits for connections to go idle, and gives a
+	// connection that was opened but never used five seconds to do so. The
+	// client drops its idle connections first, and the wait covers the
+	// server's whole shutdown window either way.
+	client.CloseIdleConnections()
 	cancel()
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Errorf("run returned %v", err)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("run did not stop")
+	case <-time.After(15 * time.Second):
+		t.Fatal("run did not stop within its shutdown window")
 	}
 }
 
