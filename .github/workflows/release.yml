@@ -1,0 +1,45 @@
+name: release
+
+# Pushing a tag vX.Y.Z builds that release and publishes the binaries, the
+# kit archive and SHA256SUMS. scripts/release.sh refuses a tag that install.sh
+# is not pinned to, so the installer at a tag always installs that tag.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build rules
+        run: scripts/check.sh
+
+      - name: Test
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+          shellcheck install.sh scripts/*.sh tests/install_test.sh
+          bash tests/install_test.sh
+
+      - name: Build with -trimpath and write SHA256SUMS
+        run: scripts/release.sh "${GITHUB_REF_NAME}"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --repo "${GITHUB_REPOSITORY}" --verify-tag --title "lxc-ui ${GITHUB_REF_NAME}" \
+            --notes "Install with: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}/install.sh | sudo bash
+          SHA256SUMS lists every asset and every file inside lxc-ui-kit.tar.gz. The installer and lxc-uictl upgrade check against it."

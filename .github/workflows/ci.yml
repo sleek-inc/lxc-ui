@@ -1,0 +1,54 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # Fails on a non-empty go.sum, on any import of os/exec, on any package
+      # outside the standard library, and on a TCP listener in the web app.
+      - name: Build rules
+        run: scripts/check.sh
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: go build -trimpath ./...
+
+      - name: Test
+        run: go test -count=1 ./...
+
+      - name: Shellcheck
+        run: shellcheck install.sh scripts/*.sh tests/install_test.sh
+
+      - name: Installer tests
+        run: bash tests/install_test.sh
+
+      # The release is built twice; the two manifests must be identical.
+      - name: Release build is reproducible
+        run: |
+          tag="$(sed -n 's/^LXCUI_TAG="\(.*\)"$/\1/p' install.sh)"
+          scripts/release.sh "${tag}"
+          cp dist/SHA256SUMS "${RUNNER_TEMP}/first"
+          scripts/release.sh "${tag}"
+          diff "${RUNNER_TEMP}/first" dist/SHA256SUMS
+
+      # The installer's own SHA-256 check, run on the release just built.
+      - name: Installer accepts the release it would download
+        run: bash -c 'source ./install.sh; verify_release dist amd64 && verify_release dist arm64'
