@@ -57,6 +57,7 @@ jobs:
       # and read back through lxc-uictl's own netlink code.
       - name: Firewall rules and netlink reader against a real kernel
         run: |
+          sudo apt-get update -q >/dev/null
           sudo apt-get install -y -q nftables >/dev/null
           go test -c -o "${RUNNER_TEMP}/ctl.test" ./internal/ctl
           bash -c 'source ./install.sh; render_firewall deploy/firewall.nft.in "22, 2222"' >"${RUNNER_TEMP}/firewall.nft"
