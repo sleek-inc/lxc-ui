@@ -35,7 +35,7 @@ jobs:
         run: go test -count=1 ./...
 
       - name: Shellcheck
-        run: shellcheck install.sh scripts/*.sh tests/install_test.sh
+        run: shellcheck install.sh scripts/*.sh tests/install_test.sh tests/live/*.sh
 
       - name: Installer tests
         run: bash tests/install_test.sh
@@ -61,3 +61,25 @@ jobs:
           go test -c -o "${RUNNER_TEMP}/ctl.test" ./internal/ctl
           bash -c 'source ./install.sh; render_firewall deploy/firewall.nft.in "22, 2222"' >"${RUNNER_TEMP}/firewall.nft"
           sudo unshare --net sh -c "LXCUI_LIVE_NFT=absent '${RUNNER_TEMP}/ctl.test' -test.run '^TestLiveFirewall\$' && nft -f '${RUNNER_TEMP}/firewall.nft' && nft -f '${RUNNER_TEMP}/firewall.nft' && LXCUI_LIVE_NFT=present '${RUNNER_TEMP}/ctl.test' -test.run '^TestLiveFirewall\$'"
+
+  # A real install in a disposable container: systemd as PID 1, a real Incus
+  # daemon, real apt repositories and signing keys, the release binaries built
+  # from this commit. See tests/live/run.sh for what is and is not real.
+  live:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:13", "ubuntu:24.04"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install, verify, repair and attack on a real machine
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: tests/live/run.sh "${IMAGE}"

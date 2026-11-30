@@ -114,7 +114,8 @@ Audience, issuer and expiry handling of the token cannot be probed on a live hos
 scripts/check.sh              # empty go.sum, no os/exec, standard library only, no TCP listener in lxc-ui
 go test ./...                 # unit, handler and verify tests, against a fake Incus daemon
 bash tests/install_test.sh    # the installer, against stand-in commands in a scratch root
-shellcheck install.sh scripts/*.sh tests/install_test.sh
+tests/live/run.sh debian:13   # a real install in a disposable container: systemd, Incus, apt, the firewall
+shellcheck install.sh scripts/*.sh tests/install_test.sh tests/live/*.sh
 scripts/release.sh v0.1.0     # reproducible build into dist/ with SHA256SUMS
 ```
 
@@ -129,6 +130,8 @@ internal/ctl       status, the 19 checks, repair, tenants, upgrade, Cloudflare e
 deploy/            systemd units, firewall table, Incus preseed
 kit/               the Claude Code skill, commands and agent
 ```
+
+`tests/live/run.sh` needs Docker. It runs `install.sh` as written on Debian 13 or Ubuntu 24.04 with a real systemd and a real Incus daemon, then checks the machine: the units, the sandbox, tenant add and remove, drift and repair, and 25 cross-tenant and policy attacks made with a tenant's own certificate. `lxc-uictl verify` passes 18 of 19 there. The one check it cannot pass is the Access redirect, because the Cloudflare side is the one thing stood in for. No instance is started, so what happens inside a running container is not covered.
 
 To look at the console without a host, run the development server. It serves the real handlers against the fake daemon, signed in as a test tenant, and exists only in a test file:
 

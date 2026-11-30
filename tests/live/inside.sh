@@ -116,7 +116,9 @@ check "tenant add creates the project, bridge, certificate and map line" bash -c
 check "and prints the manual Access step" has /tmp/add.log "todo          allow alice@example.com in the Access policy"
 check "the certificate belongs to lxcui alone" is "$(stat -c '%a %U:%G' /var/lib/lxc-ui/tenants/alice/client.key)" "600 lxcui:lxcui"
 check "the tenant map is root's, readable by lxcui's group only" is "$(stat -c '%a %U:%G' /etc/lxc-ui/tenants.map)" "640 root:lxcui"
-check "a second tenant add changes nothing" is "$(lxc-uictl tenant add alice@example.com | grep -c 'already in place')" 6
+# Bridge, project, profile, certificate and map line: each already in place.
+lxc-uictl tenant add alice@example.com >/tmp/again.log 2>&1
+check "a second tenant add changes nothing" is "$(grep -c '^ok .*(already in place)$' /tmp/again.log)/$(grep -c '^ok ' /tmp/again.log)" "5/5"
 lxc-uictl tenant add bob@example.com >/dev/null 2>&1
 verify /tmp/v1.log
 check "verify with two tenants: only the Access redirect fails" only_access_fails /tmp/v1.log
