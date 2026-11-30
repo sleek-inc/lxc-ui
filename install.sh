@@ -49,6 +49,8 @@ INCUS_API="127.0.0.1:8443"
 SUBID_BASE=1000000
 SUBID_COUNT=1000000000
 SUBID_MIN=10000000
+# Set by the package phase when the engine has to be restarted, with the reason.
+INCUS_RESTART_WHY=""
 
 # ROOT is empty on a real run. The test suite sources this file and sets it
 # to a scratch directory; nothing in the environment can set it.
@@ -350,7 +352,9 @@ incus_package() {
 
 phase_packages() {
 	phase 2 "Packages"
-	local missing=() codename dpkg_arch pkg
+	local missing=() codename dpkg_arch pkg had_incus=0 had_apparmor=0
+	if have incus; then had_incus=1; fi
+	if have apparmor_parser; then had_apparmor=1; fi
 	have gpg || missing+=(gnupg)
 	have nft || missing+=(nftables)
 	# Incus only recommends these two, and --no-install-recommends skips
@@ -367,6 +371,10 @@ phase_packages() {
 		did "installed ${missing[*]}"
 	fi
 	ok "gnupg, nftables, dnsmasq, apparmor, ca-certificates"
+	# Incus looks for AppArmor's tools once, when it starts. A daemon that
+	# was already running would go on without them, then fail to start a
+	# bridge's dnsmasq under a profile it never loaded.
+	if ((had_incus && !had_apparmor)); then INCUS_RESTART_WHY="AppArmor's tools were installed after it started"; fi
 
 	if have incus; then
 		ok "incus $(incus version 2>/dev/null | awk '/Client/ { print $NF }' || true)"
@@ -429,8 +437,9 @@ phase_engine() {
 	if ensure_subid /etc/subuid; then restart=1; fi
 	if ensure_subid /etc/subgid; then restart=1; fi
 	systemctl enable --now incus.socket >/dev/null 2>&1 || systemctl enable --now incus.service >/dev/null
-	if ((restart)); then
+	if ((restart)) || [[ -n "${INCUS_RESTART_WHY}" ]]; then
 		systemctl restart incus.service
+		if [[ -n "${INCUS_RESTART_WHY}" ]]; then did "restarted Incus: ${INCUS_RESTART_WHY}"; fi
 	fi
 	incus admin waitready --timeout 120 || die "the Incus daemon did not become ready."
 

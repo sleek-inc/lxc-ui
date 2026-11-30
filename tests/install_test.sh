@@ -494,6 +494,28 @@ test_native_incus_and_existing_engine() {
 	check "and that is reported as a change" has "${SB}/out.log" "Incus API moved from ':8443' to 127.0.0.1:8443"
 	rm -rf "${SB}"
 
+	# The daemon looks for AppArmor's tools once, when it starts. Installed
+	# under a running daemon, they leave it starting dnsmasq under a profile
+	# it never loaded, and no tenant bridge can be created.
+	sandbox
+	touch "${SB}/state/have-incus"
+	echo "default,dir" >"${SB}/state/pools"
+	printf 'root:1000000:1000000000\n' | tee "${SB}/root/etc/subuid" >"${SB}/root/etc/subgid"
+	install_run
+	check "AppArmor's tools arrive under a running Incus: the install succeeds" is "$?" 0
+	check "and the daemon is restarted once, so that it uses them" is "$(calls "systemctl restart incus")" 1
+	check "which is reported as a change" has "${SB}/out.log" "restarted Incus: AppArmor's tools were installed after it started"
+	rm -rf "${SB}"
+
+	sandbox
+	touch "${SB}/state/have-incus" "${SB}/state/have-apparmor"
+	echo "default,dir" >"${SB}/state/pools"
+	printf 'root:1000000:1000000000\n' | tee "${SB}/root/etc/subuid" >"${SB}/root/etc/subgid"
+	install_run
+	check "AppArmor's tools were there already: the install succeeds" is "$?" 0
+	check "and a running Incus is left alone" is "$(calls "systemctl restart incus")" 0
+	rm -rf "${SB}"
+
 	sandbox
 	touch "${SB}/state/have-incus"
 	echo "tank,zfs" >"${SB}/state/pools"
