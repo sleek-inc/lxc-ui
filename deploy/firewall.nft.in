@@ -16,8 +16,9 @@ table inet lxc-ui {
 		ct state invalid drop
 		iif "lo" accept
 
-		# Path MTU discovery, neighbour discovery and ping.
-		meta l4proto { icmp, ipv6-icmp } accept
+		# Path MTU discovery, neighbour discovery and ping. These are nft's
+		# own names: "ipv6-icmp" would need /etc/protocols to be present.
+		meta l4proto { icmp, icmpv6 } accept
 		# Replies to this host's own DHCPv6 client, which come from a
 		# link-local address and match no tracked connection.
 		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
