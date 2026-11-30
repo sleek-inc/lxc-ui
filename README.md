@@ -49,7 +49,7 @@ The URL is pinned to a release tag, and the script installs exactly that release
 | 2 Packages | Incus, cloudflared and nftables from signed repositories whose keys are pinned by fingerprint. |
 | 3 Engine | `incus admin init --preseed` from a fixed YAML on a fresh machine; the API on `127.0.0.1:8443` either way. |
 | 4 App | Users `lxcui` and `cloudflared`, the two binaries after their SHA-256 matches, the systemd units, the unix socket. |
-| 5 Edge | Firewall: inbound dropped, SSH kept on the port it had. Then, through the Cloudflare API: tunnel, Access policy and application, and the DNS record last. |
+| 5 Edge | Firewall: inbound dropped, SSH kept on the port it had. LLMNR and mDNS switched off where systemd-resolved runs, so it stops listening on every address. Then, through the Cloudflare API: tunnel, Access policy and application, and the DNS record last. |
 | 6 Claude Code kit | Skill, commands and auditor agent into `~/.claude` of the user who ran sudo. |
 | 7 Verify | `lxc-uictl verify`. One failed check makes the install exit non-zero. |
 

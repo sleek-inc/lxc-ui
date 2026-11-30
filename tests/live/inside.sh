@@ -78,6 +78,25 @@ app_pid() { systemctl show -p MainPID --value lxc-ui.service; }
 # are exported once they are defined.
 as_app() { nsenter -t "$(app_pid)" -m -- setpriv --reuid lxcui --regid lxcui --clear-groups sh -c "$1"; }
 
+section "a machine that runs systemd-resolved, as cloud images do"
+# Where LLMNR is on by default, systemd-resolved listens on TCP 5355 on every
+# address, and verify's first check fails until the installer switches it off.
+apt-get install -y -q --no-install-recommends systemd-resolved >/tmp/resolved.log 2>&1
+command systemctl enable --now systemd-resolved.service >>/tmp/resolved.log 2>&1
+OWN_IP="$(hostname -I | awk '{ print $1 }')"
+# llmnr_open: something accepts a TCP connection on this machine's own
+# address, port 5355. (The firewall does not come into it: traffic from the
+# machine to itself arrives on lo.)
+llmnr_open() { timeout 3 bash -c 'exec 3<>"/dev/tcp/$1/5355"' _ "${OWN_IP}" 2>/dev/null; }
+check "systemd-resolved is running" command systemctl is-active --quiet systemd-resolved.service
+if llmnr_open; then
+	LLMNR_WAS=open
+	printf '  note  before the install, it answers LLMNR on %s:5355\n' "${OWN_IP}"
+else
+	LLMNR_WAS=closed
+	printf '  note  this distribution ships systemd-resolved with LLMNR off: nothing on %s:5355\n' "${OWN_IP}"
+fi
+
 section "install.sh, first run ($(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os-release))"
 installer /tmp/first.log
 st=$?
@@ -93,6 +112,9 @@ if [[ "${LXCUI_LIVE_PUBLISHED:-}" == 1 ]]; then
 	lxc-uictl upgrade --check >/tmp/upgrade.log 2>&1
 	check "lxc-uictl upgrade --check finds ${tag} on GitHub, verifies it, and has nothing to do" bash -c 'grep -q "installed  $1" /tmp/upgrade.log && grep -q "latest     $1" /tmp/upgrade.log && grep -q "matches release manifest" /tmp/upgrade.log && grep -q "already runs $1" /tmp/upgrade.log' _ "${tag}"
 fi
+check "systemd-resolved was told to keep LLMNR and mDNS off" bash -c 'grep -qx "LLMNR=no" "$1" && grep -qx "MulticastDNS=no" "$1"' _ /etc/systemd/resolved.conf.d/lxc-ui.conf
+check "it is still running, and nothing answers LLMNR on ${OWN_IP}:5355 (before: ${LLMNR_WAS})" bash -c 'systemctl is-active --quiet systemd-resolved.service && ! timeout 3 bash -c "exec 3<>/dev/tcp/$1/5355" 2>/dev/null' _ "${OWN_IP}"
+check "names still resolve" getent hosts pkg.cloudflare.com
 check "all seven phases ran, in order" is "$(sed -n 's|^\[\([1-7]\)/7\].*|\1|p' /tmp/first.log | tr -d '\n')" 1234567
 check "the release passed its SHA-256 check" has /tmp/first.log "matches the release manifest"
 check "cloudflared came from the repository with the pinned key" has /tmp/first.log "installed cloudflared from pkg.cloudflare.com"

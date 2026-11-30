@@ -30,6 +30,7 @@ The `lxc-ui-auditor` agent reviews what was changed and by whom. It reads and ne
 /etc/lxc-ui/config.json                hostname, Access team and AUD tag (root:lxcui 0640)
 /etc/lxc-ui/tenants.map                one "email project" line per tenant (root:lxcui 0640)
 /etc/lxc-ui/firewall.nft               inbound drop, SSH kept
+/etc/systemd/resolved.conf.d/lxc-ui.conf   LLMNR and mDNS off, where systemd-resolved runs
 /var/lib/lxc-ui/tenants/PROJECT/       that tenant's restricted client certificate (lxcui 0600)
 /var/log/lxc-ui/audit.log              what tenants did in the web UI
 /var/log/lxc-uictl/admin.log           what was done through lxc-uictl (root only)

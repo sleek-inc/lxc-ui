@@ -562,6 +562,33 @@ edge_configured() {
 	return 0
 }
 
+# quiet_resolved: systemd-resolved, where a machine runs it, answers LLMNR on
+# TCP and UDP 5355 and mDNS on UDP 5353, on every address the machine has,
+# public ones included. A server needs neither. The firewall drops both from
+# outside, but a listener is a listener: verify refuses it, and so does this.
+quiet_resolved() {
+	local conf="${ROOT}/etc/systemd/resolved.conf.d/lxc-ui.conf" tmp
+	systemctl cat systemd-resolved.service >/dev/null 2>&1 || return 0
+	tmp="$(mktemp)"
+	cat >"${tmp}" <<'EOF'
+# Written by the lxc-ui installer; running it again puts this file back.
+# Without it systemd-resolved listens for LLMNR (port 5355) and mDNS (port
+# 5353) on every address of this machine, and `lxc-uictl verify` fails.
+[Resolve]
+LLMNR=no
+MulticastDNS=no
+EOF
+	if install_if_changed "${tmp}" "${conf}" 0644; then
+		if systemctl is-active --quiet systemd-resolved.service; then
+			systemctl restart systemd-resolved.service || die "systemd-resolved did not restart with LLMNR and mDNS switched off."
+		fi
+		did "systemd-resolved: LLMNR and mDNS are off, so it no longer listens on every address"
+	else
+		ok "systemd-resolved: LLMNR and mDNS are off"
+	fi
+	rm -f "${tmp}"
+}
+
 phase_edge() {
 	phase 5 "Edge"
 	local fw="${ROOT}/etc/lxc-ui/firewall.nft" tmp
@@ -586,6 +613,7 @@ phase_edge() {
 		ok "firewall: inbound traffic is dropped except SSH and the engine's own bridges"
 	fi
 	rm -f "${tmp}"
+	quiet_resolved
 
 	if edge_configured; then
 		ok "Cloudflare tunnel, Access application and DNS record are already set up; no API token is needed"

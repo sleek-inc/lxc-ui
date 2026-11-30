@@ -127,6 +127,11 @@ S
 #!/usr/bin/env bash
 echo "systemctl $*" >>"${LXCUI_SB}/calls.log"
 [[ "$1" == is-enabled ]] && exit 1
+# systemd-resolved is there, and running, only on machines the test says so.
+if [[ "$*" == *systemd-resolved.service* && ("$1" == cat || "$1" == is-active) ]]; then
+	[[ -e "${LXCUI_SB}/state/have-resolved" ]]
+	exit
+fi
 exit 0
 S
 	shim incus <<'S'
@@ -468,6 +473,7 @@ test_full_run() {
 	done
 	check "second run still verifies" is "$(tail -n 1 "${log}")" "lxc-uictl verify"
 	check "subuid has one root line" is "$(grep -c '^root:' "${root}/etc/subuid")" 1
+	check "no systemd-resolved on this machine: its configuration is not touched" test ! -e "${root}/etc/systemd/resolved.conf.d"
 
 	# Drift is repaired: an edited unit is put back.
 	echo "User=root" >>"${root}/etc/systemd/system/lxc-ui.service"
@@ -476,6 +482,39 @@ test_full_run() {
 	check "an edited unit is restored" cmp -s deploy/lxc-ui.service "${root}/etc/systemd/system/lxc-ui.service"
 	check "and systemd is reloaded" is "$(calls "daemon-reload")" 1
 	check "and nothing unrelated is redone" is "$(calls "useradd")$(calls "incus admin init")$(calls "edge apply")" 000
+	rm -rf "${SB}"
+}
+
+# systemd-resolved answers LLMNR on TCP and UDP 5355, and mDNS on UDP 5353, on
+# every address of the machine. On a box with a public address that is a
+# listener the first verify check refuses, rightly.
+test_resolved_is_quietened() {
+	section "a machine that runs systemd-resolved"
+	sandbox
+	export LXCUI_HOSTNAME="lxc.example.com" LXCUI_ADMIN_EMAIL="admin@example.com" CLOUDFLARE_API_TOKEN="${TOKEN}" SUDO_USER="admin"
+	touch "${SB}/state/have-resolved"
+	local conf="${SB}/root/etc/systemd/resolved.conf.d/lxc-ui.conf"
+	install_run
+	check "the install succeeds" is "$?" 0
+	check "LLMNR is switched off" has "${conf}" "LLMNR=no"
+	check "and so is mDNS" has "${conf}" "MulticastDNS=no"
+	check "in the [Resolve] section of a drop-in, which root owns and anyone can read" bash -c 'grep -qx "\[Resolve\]" "$1" && [[ "$(stat -c %a "$1")" == 644 ]]' _ "${conf}"
+	check "systemd-resolved is restarted, once, so that it stops listening" is "$(calls "systemctl restart systemd-resolved.service")" 1
+	check "which is reported as a change" has "${SB}/out.log" "changed  systemd-resolved: LLMNR and mDNS are off"
+	check "before verify runs" bash -c '[[ "$(grep -n "restart systemd-resolved" "$1" | cut -d: -f1)" -lt "$(grep -n "lxc-uictl verify" "$1" | cut -d: -f1)" ]]' _ "${SB}/calls.log"
+
+	: >"${SB}/calls.log"
+	install_run
+	check "a second run succeeds" is "$?" 0
+	check "and leaves a quiet systemd-resolved alone" is "$(calls "restart systemd-resolved")" 0
+	check "saying so" has "${SB}/out.log" "ok       systemd-resolved: LLMNR and mDNS are off"
+
+	# Someone edits the drop-in back; the next run puts it right.
+	printf '[Resolve]\nLLMNR=yes\n' >"${conf}"
+	: >"${SB}/calls.log"
+	install_run
+	check "a drop-in edited by hand is put back" lacks "${conf}" "LLMNR=yes"
+	check "and systemd-resolved restarted again" is "$(calls "systemctl restart systemd-resolved.service")" 1
 	rm -rf "${SB}"
 }
 
@@ -666,6 +705,7 @@ test_helpers
 test_key_pinning
 test_verify_release
 test_full_run
+test_resolved_is_quietened
 test_native_incus_and_existing_engine
 test_failures
 PASS="$(grep -c P "${RESULTS}" || true)"

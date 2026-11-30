@@ -149,6 +149,9 @@ func TestEachCheckCatchesItsSabotage(t *testing.T) {
 		{"sshd on a port the installer never saw", rogue("0.0.0.0", 2222, 302, 700, "sshd"), []string{cListeners}, "0.0.0.0:2222 (sshd)"},
 		{"something else on the SSH port", func(m *machine) { m.procs[700].comm = "nc"; m.syncProc() }, []string{cListeners}, "0.0.0.0:22 (nc)"},
 		{"DNS open to the network", rogue("0.0.0.0", 53, 303, 900, "dnsmasq"), []string{cListeners}, "0.0.0.0:53 (dnsmasq)"},
+		// A system service is no excuse: the installer switches LLMNR off, and
+		// a box with a public address must not answer it.
+		{"systemd-resolved answering LLMNR on every address", rogue("0.0.0.0", 5355, 304, 960, "systemd-resolve"), []string{cListeners}, "0.0.0.0:5355 (systemd-resolve)"},
 		{"a listener nobody owns", func(m *machine) {
 			m.listeners = append(m.listeners, fakeListener{"192.0.2.7", 9000, 304})
 			m.syncProc()
