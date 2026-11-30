@@ -145,6 +145,7 @@ section "the console on the real engine (tokens signed by a local stand-in for C
 TEAM="example-team.cloudflareaccess.com"
 AUD="4f1c9a7e2b3d4c5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"
 echo "127.0.0.1 ${TEAM}" >>/etc/hosts
+rm -rf /run/fakeaccess # a second run on the same machine must wait for this run's certificate, not find the last one's
 systemd-run --quiet --unit fakeaccess /fakeaccess serve /run/fakeaccess "${TEAM}"
 for _ in $(seq 1 50); do [[ -s /run/fakeaccess/ca.crt ]] && break; sleep 0.1; done
 cp /run/fakeaccess/ca.crt /usr/local/share/ca-certificates/fakeaccess.crt && update-ca-certificates >/dev/null 2>&1
@@ -211,9 +212,17 @@ if ((STARTED)); then
 	done
 	alice_gw="10.87.1.1"
 	check "bob's instance is on a different bridge (${bob_ip:-no address})" bash -c '[[ "$1" == 10.87.* && "$1" != 10.87.1.* ]]' _ "${bob_ip}"
-	check "alice's instance reaches its own gateway" incus exec web-01 --project alice -- ping -c 1 -W 3 "${alice_gw}"
+	# What must work, so that the refusals below mean something: the instance
+	# has a working network and its own bridge answers it. (It cannot ping
+	# its gateway: the tenant ACL rejects 10.87.0.0/16 and the engine lets
+	# only DHCP and DNS through to the bridge address.)
+	check "alice's instance resolves its own name through its own bridge" incus exec web-01 --project alice -- nslookup web-01.incus "${alice_gw}"
+	check "bob's instance resolves its own name through its own bridge" incus exec api-01 --project bob -- nslookup api-01.incus "${bob_ip%.*}.1"
 	check "alice's instance cannot reach bob's instance" fails incus exec web-01 --project alice -- ping -c 2 -W 2 "${bob_ip}"
 	check "alice's instance cannot reach bob's gateway" fails incus exec web-01 --project alice -- ping -c 2 -W 2 "${bob_ip%.*}.1"
+	check "alice's instance cannot ask the name service on bob's bridge" fails incus exec web-01 --project alice -- timeout 8 nslookup api-01.incus "${bob_ip%.*}.1"
+	host_other="$(ip -4 -o addr show scope global | awk '$2 !~ /^lxt/ { sub("/.*", "", $4); print $4; exit }')"
+	check "alice's instance cannot reach this host on another of its addresses (${host_other:-none found})" bash -c '[[ -n "$1" ]] && ! incus exec web-01 --project alice -- ping -c 2 -W 2 "$1"' _ "${host_other}"
 	check "bob's list does not show alice's instance" bash -c '[[ "$(web "$1" GET /p/bob/instances)" == 200 ]] && ! grep -q web-01 /tmp/body' _ "${B}"
 	tok="$(csrf "${A}" /p/alice/instances/web-01)"
 	check "Stop through the page" bash -c '[[ "$(web "$1" POST /p/alice/instances/web-01 -d "csrf=$2&do=stop")" == 303 ]] && [[ "$(incus list web-01 --project alice -f csv -c s)" == STOPPED ]]' _ "${A}" "${tok}"

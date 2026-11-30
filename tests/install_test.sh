@@ -313,6 +313,7 @@ LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=2,fd=6))'
 		render_firewall "${REPO}/deploy/firewall.nft.in" "22, 2222" >"${SB}/fw"
 		check "firewall keeps the SSH ports" has "${SB}/fw" 'tcp dport { 22, 2222 } accept'
 		check "firewall drops by default" has "${SB}/fw" 'policy drop;'
+		check "a container reaches this host only on its own bridge's address" has "${SB}/fw" 'iifname { "incusbr0", "lxt*" } fib daddr . iif type != { local, broadcast, multicast } drop'
 		check "no placeholder left" lacks "${SB}/fw" '@SSH_PORTS@ }'
 		render_firewall "${REPO}/deploy/firewall.nft.in" "" >"${SB}/fw"
 		check "without SSH there is no SSH rule and no empty set" lacks "${SB}/fw" 'tcp dport {  }'

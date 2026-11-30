@@ -19,6 +19,13 @@ table inet lxc-ui {
 		# A container must not be able to act as this host's IPv6 router.
 		iifname { "incusbr0", "lxt*" } icmpv6 type { nd-router-advert, nd-redirect } drop
 
+		# A container reaches this host only on the address of the bridge
+		# it sits on. Without this the kernel answers for every local
+		# address on every interface, and a tenant's container could ask
+		# the name service on another tenant's bridge, or reach SSH on the
+		# host's public address from inside.
+		iifname { "incusbr0", "lxt*" } fib daddr . iif type != { local, broadcast, multicast } drop
+
 		# Path MTU discovery, neighbour discovery and ping. These are nft's
 		# own names: "ipv6-icmp" would need /etc/protocols to be present.
 		meta l4proto { icmp, icmpv6 } accept
