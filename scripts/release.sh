@@ -35,8 +35,10 @@ for arch in amd64 arm64; do
 	done
 done
 
-# A reproducible archive: fixed order, owner and time.
+# A reproducible archive: fixed order, owner, time and permissions. Without
+# --mode the archive would carry whatever the builder's umask left behind.
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime='2020-01-01 00:00:00Z' --format=gnu \
+	--mode='u=rwX,go=rX' \
 	-cf - kit deploy | gzip -n -9 >dist/lxc-ui-kit.tar.gz
 cp install.sh dist/install.sh
 

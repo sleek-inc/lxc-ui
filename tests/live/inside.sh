@@ -31,9 +31,10 @@ fails() { ! "$@"; }
 has() { grep -qF -- "$2" "$1"; }
 
 cat >/tmp/overrides.sh <<'OV'
-# Nothing is published yet, so the release files come from the local build.
-# verify_release, the SHA-256 check, is the real one.
-download_release() {
+# Unless LXCUI_LIVE_PUBLISHED=1, the release files come from the local build
+# instead of GitHub. verify_release, the SHA-256 check, is the real one
+# either way.
+[[ "${LXCUI_LIVE_PUBLISHED:-}" == 1 ]] || download_release() {
 	WORK="$(mktemp -d)"
 	cp /repo/dist/* "${WORK}/"
 	verify_release "${WORK}" "${ARCH}" || die "release ${LXCUI_TAG} failed its SHA-256 check. Nothing from it was installed."
@@ -81,6 +82,17 @@ section "install.sh, first run ($(sed -n 's/^PRETTY_NAME="\(.*\)"$/\1/p' /etc/os
 installer /tmp/first.log
 st=$?
 grep -E '^\[[1-7]/7\]|^  (changed|note) |stood in for|install failed|NOT complete' /tmp/first.log | cut -c1-170
+if [[ "${LXCUI_LIVE_PUBLISHED:-}" == 1 ]]; then
+	tag="$(sed -n 's/^LXCUI_TAG="\(.*\)"$/\1/p' /repo/install.sh)"
+	arch="$(dpkg --print-architecture)"
+	curl -fsSL -o /tmp/published.sums "https://github.com/sleek-inc/lxc-ui/releases/download/${tag}/SHA256SUMS"
+	check "the installed lxc-ui is the binary GitHub published for ${tag}" is "$(sha256sum /usr/local/bin/lxc-ui | cut -c1-64)" "$(sed -n "s/  lxc-ui_linux_${arch}\$//p" /tmp/published.sums)"
+	check "the installed lxc-uictl is the published one too" is "$(sha256sum /usr/local/sbin/lxc-uictl | cut -c1-64)" "$(sed -n "s/  lxc-uictl_linux_${arch}\$//p" /tmp/published.sums)"
+	check "the published manifest is the one built from this tree" cmp -s /tmp/published.sums /repo/dist/SHA256SUMS
+	check "the install.sh at the pinned URL is this install.sh" bash -c 'curl -fsSL "https://raw.githubusercontent.com/sleek-inc/lxc-ui/$1/install.sh" | cmp -s - /repo/install.sh' _ "${tag}"
+	lxc-uictl upgrade --check >/tmp/upgrade.log 2>&1
+	check "lxc-uictl upgrade --check finds ${tag} on GitHub, verifies it, and has nothing to do" bash -c 'grep -q "installed  $1" /tmp/upgrade.log && grep -q "latest     $1" /tmp/upgrade.log && grep -q "matches release manifest" /tmp/upgrade.log && grep -q "already runs $1" /tmp/upgrade.log' _ "${tag}"
+fi
 check "all seven phases ran, in order" is "$(sed -n 's|^\[\([1-7]\)/7\].*|\1|p' /tmp/first.log | tr -d '\n')" 1234567
 check "the release passed its SHA-256 check" has /tmp/first.log "matches the release manifest"
 check "cloudflared came from the repository with the pinned key" has /tmp/first.log "installed cloudflared from pkg.cloudflare.com"
