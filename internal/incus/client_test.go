@@ -59,7 +59,7 @@ func TestTenantLifecycle(t *testing.T) {
 	w := newWorld(t, "alice")
 	a := w.tenant(t, "alice")
 
-	if err := a.Launch(ctx, "web-01", "debian/13", 1<<30, "alice@example.com"); err != nil {
+	if err := a.Launch(ctx, "web-01", "debian/13", 1<<30, "alice@example.com", incus.NIC{}); err != nil {
 		t.Fatalf("Launch: %v", err)
 	}
 	list, err := a.Instances(ctx)
@@ -124,29 +124,29 @@ func TestTenantLifecycle(t *testing.T) {
 func TestDaemonEnforcesLimits(t *testing.T) {
 	w := newWorld(t, "alice")
 	a := w.tenant(t, "alice")
-	if err := a.Launch(ctx, "a", "debian/13", 1<<30, "x"); err != nil {
+	if err := a.Launch(ctx, "a", "debian/13", 1<<30, "x", incus.NIC{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Launch(ctx, "b", "debian/13", 2<<30, "x"); !incus.IsRefused(err) {
+	if err := a.Launch(ctx, "b", "debian/13", 2<<30, "x", incus.NIC{}); !incus.IsRefused(err) {
 		t.Fatalf("launch over the memory limit: %v", err)
 	}
-	if err := a.Launch(ctx, "b", "debian/13", 512<<20, "x"); err != nil {
+	if err := a.Launch(ctx, "b", "debian/13", 512<<20, "x", incus.NIC{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Launch(ctx, "c", "debian/13", 256<<20, "x"); err != nil {
+	if err := a.Launch(ctx, "c", "debian/13", 256<<20, "x", incus.NIC{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Launch(ctx, "d", "debian/13", 128<<20, "x"); !incus.IsRefused(err) {
+	if err := a.Launch(ctx, "d", "debian/13", 128<<20, "x", incus.NIC{}); !incus.IsRefused(err) {
 		t.Fatalf("fourth instance in a project limited to 3: %v", err)
 	}
-	if err := a.Launch(ctx, "a", "debian/13", 128<<20, "x"); !incus.IsRefused(err) {
+	if err := a.Launch(ctx, "a", "debian/13", 128<<20, "x", incus.NIC{}); !incus.IsRefused(err) {
 		t.Fatalf("duplicate name: %v", err)
 	}
 }
 
 func TestLaunchFailureInsideTheOperationSurfaces(t *testing.T) {
 	w := newWorld(t, "alice")
-	err := w.tenant(t, "alice").Launch(ctx, "web-01", "plan9/4", 1<<30, "x")
+	err := w.tenant(t, "alice").Launch(ctx, "web-01", "plan9/4", 1<<30, "x", incus.NIC{})
 	var e *incus.Error
 	if !errors.As(err, &e) || !strings.Contains(e.Message, "couldn't be found") {
 		t.Fatalf("error = %v", err)
@@ -161,7 +161,7 @@ func TestSlowOperationReportsStillRunning(t *testing.T) {
 	w.d.SetFaults(incusfake.Faults{HangOperations: true})
 	c, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
 	defer cancel()
-	err := w.tenant(t, "alice").Launch(c, "web-01", "debian/13", 1<<30, "x")
+	err := w.tenant(t, "alice").Launch(c, "web-01", "debian/13", 1<<30, "x", incus.NIC{})
 	if !errors.Is(err, incus.ErrStillRunning) {
 		t.Fatalf("error = %v, want ErrStillRunning", err)
 	}
@@ -172,7 +172,7 @@ func TestNamesAreCheckedBeforeAnyRequest(t *testing.T) {
 	a := w.tenant(t, "alice")
 	before := len(w.d.Calls())
 	for _, bad := range []string{"", "../bob", "web-01?project=bob", "web-01/state", "Web", "a b", "web%2f01"} {
-		if err := a.Launch(ctx, bad, "debian/13", 1<<30, "x"); err == nil {
+		if err := a.Launch(ctx, bad, "debian/13", 1<<30, "x", incus.NIC{}); err == nil {
 			t.Errorf("Launch(%q) accepted", bad)
 		}
 		if _, err := a.Instance(ctx, bad); !incus.IsNotFound(err) {
@@ -191,7 +191,7 @@ func TestNamesAreCheckedBeforeAnyRequest(t *testing.T) {
 			t.Errorf("Snapshot(web-01, %q) accepted", bad)
 		}
 	}
-	if err := a.Launch(ctx, "ok", "debian/13", 0, "x"); !errors.Is(err, limits.ErrBadRequest) {
+	if err := a.Launch(ctx, "ok", "debian/13", 0, "x", incus.NIC{}); !errors.Is(err, limits.ErrBadRequest) {
 		t.Errorf("zero memory: %v", err)
 	}
 	if after := len(w.d.Calls()); after != before {
@@ -204,7 +204,7 @@ func TestEveryRequestCarriesTheTenantsProject(t *testing.T) {
 	w := newWorld(t, "alice", "bob")
 	a := w.tenant(t, "alice")
 	before := len(w.d.Calls())
-	a.Launch(ctx, "web-01", "debian/13", 512<<20, "x")
+	a.Launch(ctx, "web-01", "debian/13", 512<<20, "x", incus.NIC{})
 	a.Instances(ctx)
 	a.Instance(ctx, "web-01")
 	a.Snapshot(ctx, "web-01", "s1")
@@ -233,7 +233,7 @@ func TestConnectorOnlyServesTheProjectAskedFor(t *testing.T) {
 	if a.Project() != "alice" || b.Project() != "bob" {
 		t.Fatalf("projects %q, %q", a.Project(), b.Project())
 	}
-	a.Launch(ctx, "web-01", "debian/13", 512<<20, "x")
+	a.Launch(ctx, "web-01", "debian/13", 512<<20, "x", incus.NIC{})
 	if list, _ := b.Instances(ctx); len(list) != 0 {
 		t.Fatalf("bob sees %v", list)
 	}
@@ -264,7 +264,7 @@ func TestWrongCertificateForProjectIsRefusedByTheDaemon(t *testing.T) {
 		os.WriteFile(filepath.Join(w.st.Dir, "bob", f), data, 0o600)
 	}
 	b := w.tenant(t, "bob")
-	if err := b.Launch(ctx, "evil", "debian/13", 512<<20, "x"); !incus.IsForbidden(err) {
+	if err := b.Launch(ctx, "evil", "debian/13", 512<<20, "x", incus.NIC{}); !incus.IsForbidden(err) {
 		t.Fatalf("alice's certificate acted in bob: %v", err)
 	}
 	if _, err := b.Limits(ctx); !incus.IsForbidden(err) {

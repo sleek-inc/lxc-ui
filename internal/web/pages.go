@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/sleek-inc/lxc-ui/internal/audit"
 	"github.com/sleek-inc/lxc-ui/internal/identity"
 	"github.com/sleek-inc/lxc-ui/internal/incus"
+	"github.com/sleek-inc/lxc-ui/internal/lan"
 	"github.com/sleek-inc/lxc-ui/internal/limits"
 	"github.com/sleek-inc/lxc-ui/internal/names"
 )
@@ -153,55 +155,127 @@ type launchPage struct {
 	FreeMemory                                         int64
 	FreeSlots                                          int
 	CanLaunch                                          bool
+	// LAN is set when the operator let this project onto the host's LAN.
+	LAN *launchLAN
 }
 
-func launchCommand(image, name, project string, memory int64) string {
-	return fmt.Sprintf("incus launch images:%s %s --project %s -c limits.memory=%s", image, name, project, limits.IncusSize(memory))
+// launchLAN is the network part of the form, for a project with a LAN slice.
+type launchLAN struct {
+	Networks                    []option
+	Static                      bool
+	Address, AddressError       string
+	Range, Prefix, Gateway, DNS string
+}
+
+// Network choices on the launch form.
+const (
+	netStatic = "lan-static"
+	netDHCP   = "lan-dhcp"
+	netNAT    = "nat"
+)
+
+type launchInput struct {
+	Name, Image, Net, Address string
+	Memory                    int64
+}
+
+func launchCommand(in launchInput, project string) string {
+	image, extra := in.Image, ""
+	switch in.Net {
+	case netStatic:
+		image, extra = incus.CloudVariant(in.Image), " --network "+lan.Network+" -c cloud-init.network-config=…"
+	case netDHCP:
+		extra = " --network " + lan.Network
+	}
+	return fmt.Sprintf("incus launch images:%s %s --project %s -c limits.memory=%s%s", image, in.Name, project, limits.IncusSize(in.Memory), extra)
+}
+
+// usedLAN is every LAN address this project's instances hold or were given.
+func usedLAN(list []incus.Instance) map[string]bool {
+	used := map[string]bool{}
+	for _, in := range list {
+		if a := in.Config[incus.KeyLANAddress]; a != "" {
+			used[a] = true
+		}
+		for _, a := range in.IPv4 {
+			used[a] = true
+		}
+	}
+	return used
 }
 
 // launchView builds the form for the given field values.
-func (s *Server) launchView(id identity.Identity, list []incus.Instance, lim limits.Limits, name, image string, memory int64) launchPage {
+func (s *Server) launchView(id identity.Identity, list []incus.Instance, lim limits.Limits, cfg map[string]string, in launchInput) launchPage {
 	p := launchPage{page: s.page(id, "Instances", "Launch instance", crumb{Label: "instances", Href: "/p/" + id.Project() + "/instances"}, crumb{Label: "new"})}
 	usage := incus.Usage(list)
 	p.FreeSlots, p.FreeMemory = lim.Remaining(usage)
 	taken := map[string]bool{}
-	for _, in := range list {
-		taken[in.Name] = true
-		p.Taken += in.Name + " "
+	for _, i := range list {
+		taken[i.Name] = true
+		p.Taken += i.Name + " "
 	}
 	p.Taken = strings.TrimSpace(p.Taken)
-	if name == "" {
+	if in.Name == "" {
 		for n := 1; ; n++ {
-			if name = fmt.Sprintf("web-%02d", n); !taken[name] {
+			if in.Name = fmt.Sprintf("web-%02d", n); !taken[in.Name] {
 				break
 			}
 		}
 	}
-	if image == "" {
-		image = s.cfg.Images[0]
+	if in.Image == "" {
+		in.Image = s.cfg.Images[0]
 	}
-	if memory == 0 {
+	if in.Memory == 0 {
 		// Prefer 1 GiB, as the CLI examples do, when it is offered and fits.
-		memory = s.cfg.MemoryOptions[0]
+		in.Memory = s.cfg.MemoryOptions[0]
 		for _, m := range s.cfg.MemoryOptions {
 			if m == 1<<30 && (p.FreeMemory == limits.Unlimited || m <= p.FreeMemory) {
-				memory = m
+				in.Memory = m
 			}
 		}
 	}
-	p.Name = name
+	if g, ok := lanGrant(cfg); ok {
+		if in.Net == "" {
+			in.Net = netStatic
+		}
+		used := usedLAN(list)
+		if in.Address == "" {
+			if a := g.Next(used); a.IsValid() {
+				in.Address = a.String()
+			}
+		}
+		l := &launchLAN{Static: in.Net == netStatic, Address: in.Address, Range: g.Range.String(),
+			Prefix: "/" + strconv.Itoa(g.Subnet.Bits()), Gateway: g.Gateway.String()}
+		var dns []string
+		for _, d := range g.DNS {
+			dns = append(dns, d.String())
+		}
+		l.DNS = strings.Join(dns, ", ")
+		for _, o := range []option{
+			{Value: netStatic, Label: "LAN, fixed address"},
+			{Value: netDHCP, Label: "LAN, address from the LAN's DHCP"},
+			{Value: netNAT, Label: "Private, behind NAT"},
+		} {
+			o.Selected = o.Value == in.Net
+			l.Networks = append(l.Networks, o)
+		}
+		p.LAN = l
+	} else {
+		in.Net, in.Address = netNAT, ""
+	}
+	p.Name = in.Name
 	for _, img := range s.cfg.Images {
-		p.Images = append(p.Images, option{Value: img, Label: img, Selected: img == image})
+		p.Images = append(p.Images, option{Value: img, Label: img, Selected: img == in.Image})
 	}
 	for _, m := range s.cfg.MemoryOptions {
-		p.Memory = append(p.Memory, option{Value: strconv.FormatInt(m, 10), Label: limits.FormatSize(m), Selected: m == memory})
+		p.Memory = append(p.Memory, option{Value: strconv.FormatInt(m, 10), Label: limits.FormatSize(m), Selected: m == in.Memory})
 	}
 	p.Notice = s.limitNotice(id.Project(), lim, usage)
 	p.CanLaunch = p.Notice == nil
 	if p.CanLaunch {
 		var parts []string
-		if p.FreeMemory != limits.Unlimited && memory <= p.FreeMemory {
-			parts = append(parts, limits.FormatSize(p.FreeMemory-memory)+" of memory")
+		if p.FreeMemory != limits.Unlimited && in.Memory <= p.FreeMemory {
+			parts = append(parts, limits.FormatSize(p.FreeMemory-in.Memory)+" of memory")
 		}
 		if p.FreeSlots != limits.Unlimited {
 			parts = append(parts, plural(p.FreeSlots-1, "instance slot"))
@@ -210,47 +284,71 @@ func (s *Server) launchView(id identity.Identity, list []incus.Instance, lim lim
 			p.Help = fmt.Sprintf("After this launch, project %s will have %s left.", id.Project(), strings.Join(parts, " and "))
 		}
 	}
-	if names.Instance(name) == nil {
-		p.Command = launchCommand(image, name, id.Project(), memory)
-	} else {
-		p.Command = launchCommand(image, "NAME", id.Project(), memory)
+	if names.Instance(in.Name) != nil {
+		in.Name = "NAME"
 	}
+	p.Command = launchCommand(in, id.Project())
 	return p
 }
 
-func (s *Server) launchState(ctx context.Context, t incus.Tenant) ([]incus.Instance, limits.Limits, error) {
+// lanGrant is the project's LAN slice, but only when the project may also
+// attach NICs to the LAN network. The engine decides either way.
+func lanGrant(cfg map[string]string) (lan.Grant, bool) {
+	g, ok := lan.FromProject(cfg)
+	if !ok {
+		return g, false
+	}
+	for _, n := range strings.Split(cfg["restricted.networks.access"], ",") {
+		if strings.TrimSpace(n) == lan.Network {
+			return g, true
+		}
+	}
+	return g, false
+}
+
+func (s *Server) launchState(ctx context.Context, t incus.Tenant) ([]incus.Instance, limits.Limits, map[string]string, error) {
 	list, err := t.Instances(ctx)
 	if err != nil {
-		return nil, limits.Limits{}, err
+		return nil, limits.Limits{}, nil, err
 	}
-	lim, err := t.Limits(ctx)
-	return list, lim, err
+	cfg, err := t.ProjectConfig(ctx)
+	if err != nil {
+		return nil, limits.Limits{}, nil, err
+	}
+	lim, err := limits.FromProjectConfig(cfg)
+	return list, lim, cfg, err
 }
 
 func (s *Server) launchForm(w http.ResponseWriter, r *http.Request, id identity.Identity, t incus.Tenant) {
 	ctx, cancel := context.WithTimeout(r.Context(), readTimeout)
 	defer cancel()
-	list, lim, err := s.launchState(ctx, t)
+	list, lim, cfg, err := s.launchState(ctx, t)
 	if err != nil {
 		s.engineError(w, r, id, "Instances", err)
 		return
 	}
-	s.render(w, r, http.StatusOK, "launch", s.launchView(id, list, lim, "", "", 0))
+	s.render(w, r, http.StatusOK, "launch", s.launchView(id, list, lim, cfg, launchInput{}))
 }
 
 func (s *Server) launch(w http.ResponseWriter, r *http.Request, id identity.Identity, t incus.Tenant) {
 	ctx, cancel := context.WithTimeout(r.Context(), launchTimeout)
 	defer cancel()
-	name, image := r.PostForm.Get("name"), r.PostForm.Get("image")
-	memory, _ := strconv.ParseInt(r.PostForm.Get("memory"), 10, 64)
+	in := launchInput{Name: r.PostForm.Get("name"), Image: r.PostForm.Get("image"),
+		Net: r.PostForm.Get("network"), Address: strings.TrimSpace(r.PostForm.Get("address"))}
+	in.Memory, _ = strconv.ParseInt(r.PostForm.Get("memory"), 10, 64)
+	name, image, memory := in.Name, in.Image, in.Memory
 
-	list, lim, err := s.launchState(ctx, t)
+	list, lim, cfg, err := s.launchState(ctx, t)
 	if err != nil {
 		s.engineError(w, r, id, "Instances", err)
 		return
 	}
-	// The image and the memory limit must be ones the form offers. A value
-	// from anywhere else is not corrected, it is refused.
+	grant, onLAN := lanGrant(cfg)
+	if in.Net == "" {
+		in.Net = netNAT
+	}
+	// The image, memory limit and network must be ones the form offers. A
+	// value from anywhere else is not corrected, it is refused.
 	imageOK, memoryOK := false, false
 	for _, img := range s.cfg.Images {
 		imageOK = imageOK || img == image
@@ -258,24 +356,38 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request, id identity.Iden
 	for _, m := range s.cfg.MemoryOptions {
 		memoryOK = memoryOK || m == memory
 	}
-	if !imageOK || !memoryOK {
-		p := s.launchView(id, list, lim, name, "", 0)
-		p.Notice = &notice{"danger", "That image or memory limit is not one this console offers. Choose from the lists and launch again. Nothing was created."}
+	netOK := in.Net == netNAT || (onLAN && (in.Net == netStatic || in.Net == netDHCP))
+	if !imageOK || !memoryOK || !netOK {
+		p := s.launchView(id, list, lim, cfg, launchInput{Name: name})
+		p.Notice = &notice{"danger", "That image, memory limit or network is not one this console offers. Choose from the lists and launch again. Nothing was created."}
 		s.render(w, r, http.StatusUnprocessableEntity, "launch", p)
 		return
 	}
-	p := s.launchView(id, list, lim, name, image, memory)
+	p := s.launchView(id, list, lim, cfg, in)
 	if err := names.Instance(name); err != nil {
 		p.NameError = "Use lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen, 31 characters at most."
 		s.render(w, r, http.StatusUnprocessableEntity, "launch", p)
 		return
 	}
-	for _, in := range list {
-		if in.Name == name {
+	for _, i := range list {
+		if i.Name == name {
 			p.NameError = fmt.Sprintf("An instance named %s already exists in project %s.", name, id.Project())
 			s.render(w, r, http.StatusUnprocessableEntity, "launch", p)
 			return
 		}
+	}
+	var nic incus.NIC
+	switch in.Net {
+	case netDHCP:
+		nic.Network = lan.Network
+	case netStatic:
+		if err := grant.Check(in.Address, usedLAN(list)); err != nil {
+			p.LAN.AddressError = capitalise(err.Error()) + "."
+			s.render(w, r, http.StatusUnprocessableEntity, "launch", p)
+			return
+		}
+		addr := netip.MustParseAddr(in.Address)
+		nic = incus.NIC{Network: lan.Network, Address: addr.String(), NetworkConfig: grant.NetworkConfig(addr)}
 	}
 	if err := limits.CheckLaunch(id.Project(), lim, incus.Usage(list), memory); err != nil {
 		if errors.Is(err, limits.ErrMemoryLimit) {
@@ -286,7 +398,7 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request, id identity.Iden
 		return
 	}
 
-	err = t.Launch(ctx, name, image, memory, id.Email())
+	err = t.Launch(ctx, name, image, memory, id.Email(), nic)
 	switch {
 	case err == nil:
 		s.record(id, "launch", name, image, nil)
@@ -302,6 +414,13 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request, id identity.Iden
 		s.record(id, "launch", name, image, err)
 		s.engineError(w, r, id, "Instances", err)
 	}
+}
+
+func capitalise(s string) string {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return s
+	}
+	return string(s[0]-'a'+'A') + s[1:]
 }
 
 // ---- one instance ----

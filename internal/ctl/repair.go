@@ -184,7 +184,11 @@ func (e *Env) repairTenancy(ctx context.Context) error {
 			continue
 		}
 		seen[p] = true
-		steps, err := tenancy.Ensure(ctx, e.Admin(), st, tenancy.Spec{Project: p}, false)
+		keys, err := e.lanKeys(p)
+		if err != nil {
+			return err
+		}
+		steps, err := tenancy.Ensure(ctx, e.Admin(), st, tenancy.Spec{Project: p, LAN: keys}, false)
 		for _, s := range steps {
 			if s.Changed {
 				e.step("ok", s.What)

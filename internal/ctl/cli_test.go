@@ -82,7 +82,7 @@ func TestTenantAdd(t *testing.T) {
 		t.Errorf("map mode = %v", fi.Mode().Perm())
 	}
 	p, _ := m.d.Admin().Project(ctx, "bob")
-	if bad := tenancy.CheckPolicy(p); len(bad) != 0 {
+	if bad := tenancy.CheckPolicy(p, nil); len(bad) != 0 {
 		t.Errorf("bob's project: %v", bad)
 	}
 	// The web app lets bob in at once, and only into bob.

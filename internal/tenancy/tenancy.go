@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/sleek-inc/lxc-ui/internal/incus"
+	"github.com/sleek-inc/lxc-ui/internal/lan"
 	"github.com/sleek-inc/lxc-ui/internal/limits"
 	"github.com/sleek-inc/lxc-ui/internal/names"
 )
@@ -61,6 +62,9 @@ type Spec struct {
 	Containers int    // limits.containers; 0 means DefaultContainers
 	Memory     string // limits.memory; "" means DefaultMemory
 	Pool       string // storage pool of the root disk; "" means DefaultPool
+	// LAN is the tenant's slice of the host's LAN, as lan.Config.ProjectKeys
+	// gives it, or nil when the operator has not let this tenant onto the LAN.
+	LAN map[string]string
 	// AnyName allows the reserved canary names. Only verify sets it.
 	AnyName bool
 }
@@ -114,8 +118,12 @@ type Step struct {
 // Policy is the security-relevant project config every tenant project must
 // carry. Each key is written explicitly, including those that match the
 // daemon's defaults, so the intent is on record and drift is detectable.
-func Policy(network string) map[string]string {
-	return map[string]string{
+//
+// lanKeys is the tenant's LAN slice, or nil when it has none. A tenant with a
+// slice may also attach NICs to the LAN network; one without has every LAN
+// key cleared.
+func Policy(network string, lanKeys map[string]string) map[string]string {
+	p := map[string]string{
 		"restricted": "true",
 		// "isolated" makes the daemon refuse any container that is privileged
 		// or shares a uid range with another container.
@@ -139,17 +147,35 @@ func Policy(network string) map[string]string {
 		"restricted.snapshots": "allow",
 		"restricted.backups":   "block",
 	}
+	for _, k := range lan.AllKeys {
+		p[k] = lanKeys[k]
+	}
+	if lanKeys != nil {
+		p["restricted.networks.access"] = network + "," + lan.Network
+	}
+	return p
 }
 
 // CheckPolicy lists every way a project's config falls short of Policy.
 // An empty result means the project confines its tenant as intended.
-func CheckPolicy(p incus.Project) []string {
+// lanKeys is the slice the operator's record gives this project, or nil: a
+// project that can reach the LAN without being granted it falls short.
+func CheckPolicy(p incus.Project, lanKeys map[string]string) []string {
 	var bad []string
-	network := p.Config["restricted.networks.access"]
-	if !strings.HasPrefix(network, NetPrefix) || strings.Contains(network, ",") {
-		bad = append(bad, fmt.Sprintf("restricted.networks.access=%q, want exactly one %s* bridge", network, NetPrefix))
+	access := p.Config["restricted.networks.access"]
+	network, _, _ := strings.Cut(access, ",")
+	wantAccess := network
+	if lanKeys != nil {
+		wantAccess = network + "," + lan.Network
 	}
-	want := Policy(network)
+	if !strings.HasPrefix(network, NetPrefix) || access != wantAccess {
+		if lanKeys != nil {
+			bad = append(bad, fmt.Sprintf("restricted.networks.access=%q, want one %s* bridge and %s", access, NetPrefix, lan.Network))
+		} else {
+			bad = append(bad, fmt.Sprintf("restricted.networks.access=%q, want exactly one %s* bridge", access, NetPrefix))
+		}
+	}
+	want := Policy(network, lanKeys)
 	keys := make([]string, 0, len(want))
 	for k := range want {
 		keys = append(keys, k)
@@ -302,13 +328,15 @@ func Ensure(ctx context.Context, api *incus.API, st Store, spec Spec, dryRun boo
 	}
 
 	// 3. The restricted project.
-	want := Policy(network)
+	want := Policy(network, spec.LAN)
 	existing, err := api.Project(ctx, spec.Project)
 	switch {
 	case incus.IsNotFound(err):
 		cfg := map[string]string{"limits.containers": strconv.Itoa(spec.Containers), "limits.memory": spec.Memory}
 		for k, v := range want {
-			cfg[k] = v
+			if v != "" {
+				cfg[k] = v
+			}
 		}
 		if !dryRun {
 			if err := api.CreateProject(ctx, incus.Project{Name: spec.Project, Description: "lxc-ui tenant. Managed by lxc-uictl.", Config: cfg}); err != nil {
@@ -317,6 +345,9 @@ func Ensure(ctx context.Context, api *incus.API, st Store, spec Spec, dryRun boo
 		}
 		did(true, "create", fmt.Sprintf("project %s (restricted, isolated uid maps)", spec.Project))
 		did(true, "set", fmt.Sprintf("limits: %d containers, %s memory", spec.Containers, spec.Memory))
+		if spec.LAN != nil {
+			did(true, "set", fmt.Sprintf("LAN access: %s on %s", spec.LAN[lan.KeyRange], lan.Network))
+		}
 	case err != nil:
 		return steps, fmt.Errorf("project %s: %w", spec.Project, err)
 	default:

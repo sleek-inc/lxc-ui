@@ -10,6 +10,7 @@ import (
 
 	"github.com/sleek-inc/lxc-ui/internal/incus"
 	"github.com/sleek-inc/lxc-ui/internal/incus/incusfake"
+	"github.com/sleek-inc/lxc-ui/internal/lan"
 )
 
 var ctx = context.Background()
@@ -75,7 +76,7 @@ func TestEnsureBuildsATenantAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bad := CheckPolicy(p); len(bad) != 0 {
+	if bad := CheckPolicy(p, nil); len(bad) != 0 {
 		t.Fatalf("fresh project violates its own policy: %v", bad)
 	}
 	if p.Config["limits.containers"] != "3" || p.Config["limits.memory"] != "2GiB" {
@@ -158,7 +159,7 @@ func TestEnsureRepairsPolicyDrift(t *testing.T) {
 	w.d.SetProjectConfig("alice", "restricted.containers.privilege", "allow")
 	w.d.SetProjectConfig("alice", "restricted.devices.disk.paths", "/")
 	p, _ := w.admin.Project(ctx, "alice")
-	if bad := CheckPolicy(p); len(bad) != 3 {
+	if bad := CheckPolicy(p, nil); len(bad) != 3 {
 		t.Fatalf("CheckPolicy found %d problems, want 3: %v", len(bad), bad)
 	}
 	steps := w.ensure(t, "alice")
@@ -166,7 +167,7 @@ func TestEnsureRepairsPolicyDrift(t *testing.T) {
 		t.Fatalf("steps = %+v", steps)
 	}
 	p, _ = w.admin.Project(ctx, "alice")
-	if bad := CheckPolicy(p); len(bad) != 0 {
+	if bad := CheckPolicy(p, nil); len(bad) != 0 {
 		t.Fatalf("still drifting: %v", bad)
 	}
 	if p.Config["limits.containers"] != "3" {
@@ -375,10 +376,10 @@ func TestRemoveDeletesEverythingAndIsIdempotent(t *testing.T) {
 	w.ensure(t, "alice")
 	w.ensure(t, "bob")
 	bob := w.as(t, "bob").InProject("bob")
-	if err := bob.Launch(ctx, "api-01", "debian/13", 512<<20, "bob@example.com"); err != nil {
+	if err := bob.Launch(ctx, "api-01", "debian/13", 512<<20, "bob@example.com", incus.NIC{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := bob.Launch(ctx, "cache-01", "alpine/3.22", 512<<20, "bob@example.com"); err != nil {
+	if err := bob.Launch(ctx, "cache-01", "alpine/3.22", 512<<20, "bob@example.com", incus.NIC{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := bob.Snapshot(ctx, "api-01", "before-upgrade"); err != nil {
@@ -450,5 +451,54 @@ func TestRemoveRefusesReservedNames(t *testing.T) {
 		if _, err := Remove(ctx, w.admin, w.st, p, false, false); err == nil {
 			t.Errorf("Remove(%q) accepted", p)
 		}
+	}
+}
+
+func TestLANGrantWidensAccessOnlyWhenRecorded(t *testing.T) {
+	w := newWorld(t)
+	w.ensure(t, "alice")
+	if err := w.admin.CreateNetwork(ctx, incus.Network{Name: lan.Network, Type: "macvlan", Config: map[string]string{"parent": "eth0"}}); err != nil {
+		t.Fatal(err)
+	}
+	c := lan.Config{Interface: "eth0", Subnet: "192.168.1.0/24", HostAddress: "192.168.1.10", Gateway: "192.168.1.1",
+		DNS: []string{"192.168.1.1"}, Range: "192.168.1.224/27"}
+	keys := c.ProjectKeys("192.168.1.224/28")
+	steps, err := Ensure(ctx, w.admin, w.st, Spec{Project: "alice", LAN: keys}, false)
+	if err != nil || changed(steps) != 1 {
+		t.Fatalf("grant: %v %+v", err, steps)
+	}
+	p, _ := w.admin.Project(ctx, "alice")
+	if got := p.Config["restricted.networks.access"]; !strings.HasSuffix(got, ","+lan.Network) {
+		t.Fatalf("access = %q", got)
+	}
+	if bad := CheckPolicy(p, keys); len(bad) != 0 {
+		t.Fatalf("a granted project violates its policy: %v", bad)
+	}
+	// Without the operator's record, the same project is out of policy.
+	if bad := CheckPolicy(p, nil); len(bad) == 0 {
+		t.Fatal("LAN access without a grant passed the policy check")
+	}
+	// The tenant's own certificate can now attach a NIC to the LAN.
+	a := w.as(t, "alice")
+	post := empty("lan-01", nil)
+	post.Devices = map[string]map[string]string{"eth0": {"type": "nic", "name": "eth0", "network": lan.Network}}
+	if err := a.CreateInstance(ctx, "alice", post); err != nil {
+		t.Fatalf("LAN NIC refused: %v", err)
+	}
+	a.DeleteInstance(ctx, "alice", "lan-01")
+
+	// Revoke: back to the bridge alone, every LAN key cleared.
+	if _, err := Ensure(ctx, w.admin, w.st, Spec{Project: "alice"}, false); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = w.admin.Project(ctx, "alice")
+	if strings.Contains(p.Config["restricted.networks.access"], lan.Network) || p.Config[lan.KeyRange] != "" {
+		t.Fatalf("after revoke: %v", p.Config)
+	}
+	if bad := CheckPolicy(p, nil); len(bad) != 0 {
+		t.Fatalf("revoked project: %v", bad)
+	}
+	if err := a.CreateInstance(ctx, "alice", post); err == nil {
+		t.Fatal("a revoked tenant attached a NIC to the LAN")
 	}
 }

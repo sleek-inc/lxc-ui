@@ -772,7 +772,12 @@ func (v *verifier) tenancyRestricted() (bool, string) {
 			problems = append(problems, fmt.Sprintf("%s: %v", name, err))
 			continue
 		}
-		if drift := tenancy.CheckPolicy(p); len(drift) > 0 {
+		keys, err := v.e.lanKeys(name)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %v", name, err))
+			continue
+		}
+		if drift := tenancy.CheckPolicy(p, keys); len(drift) > 0 {
 			problems = append(problems, fmt.Sprintf("%s: %s", name, strings.Join(drift, "; ")))
 		}
 	}

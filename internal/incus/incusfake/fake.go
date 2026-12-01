@@ -117,7 +117,8 @@ type Daemon struct {
 // Start runs a daemon with its socket in dir. Call Close when done.
 func Start(dir string) (*Daemon, error) {
 	d := &Daemon{
-		Images:   map[string]bool{"debian/13": true, "ubuntu/24.04": true, "alpine/3.22": true},
+		Images: map[string]bool{"debian/13": true, "ubuntu/24.04": true, "alpine/3.22": true,
+			"debian/13/cloud": true, "ubuntu/24.04/cloud": true, "alpine/3.22/cloud": true},
 		config:   map[string]string{"core.https_address": "127.0.0.1:8443"},
 		projects: map[string]*project{},
 		certs:    map[string]*incus.Certificate{},
@@ -242,6 +243,30 @@ func (d *Daemon) SetInstanceConfig(project, name, key, value string) {
 	if p := d.projects[project]; p != nil && p.instances[name] != nil {
 		p.instances[name].config[key] = value
 	}
+}
+
+// InstanceSpec returns a copy of what an instance was created with: its own
+// config and devices, not the profile's.
+func (d *Daemon) InstanceSpec(project, name string) (map[string]string, map[string]map[string]string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	p := d.projects[project]
+	if p == nil || p.instances[name] == nil {
+		return nil, nil
+	}
+	in := p.instances[name]
+	cfg := map[string]string{}
+	for k, v := range in.config {
+		cfg[k] = v
+	}
+	devs := map[string]map[string]string{}
+	for n, dev := range in.devices {
+		devs[n] = map[string]string{}
+		for k, v := range dev {
+			devs[n][k] = v
+		}
+	}
+	return cfg, devs
 }
 
 // SetProjectConfig edits a project behind the API's back.
@@ -701,6 +726,13 @@ func (d *Daemon) networkUsers(name string) []string {
 				}
 			}
 		}
+		for _, in := range sortedKeys(d.projects[pn].instances) {
+			for _, dev := range d.projects[pn].instances[in].devices {
+				if dev["type"] == "nic" && dev["network"] == name {
+					used = append(used, "/1.0/instances/"+in+"?project="+pn)
+				}
+			}
+		}
 	}
 	return used
 }
@@ -953,6 +985,10 @@ func (d *Daemon) start(p *project, in *instance) {
 	if in.ip == "" {
 		d.nextIP++
 		in.ip = fmt.Sprintf("10.42.0.%d", 16+d.nextIP)
+		// A fixed address from cloud-init is the one the instance shows.
+		if a := in.config["user.lxcui.lan.address"]; a != "" {
+			in.ip = a
+		}
 	}
 }
 

@@ -26,7 +26,7 @@ type Tenant interface {
 	Project() string
 	Instances(ctx context.Context) ([]Instance, error)
 	Instance(ctx context.Context, name string) (Instance, error)
-	Launch(ctx context.Context, name, image string, memory int64, createdBy string) error
+	Launch(ctx context.Context, name, image string, memory int64, createdBy string, nic NIC) error
 	SetState(ctx context.Context, name, action string) error
 	Delete(ctx context.Context, name string) error
 	Snapshot(ctx context.Context, name, snapshot string) error
@@ -64,21 +64,48 @@ func (c *ProjectClient) Instance(ctx context.Context, name string) (Instance, er
 	return c.api.Instance(ctx, c.project, name)
 }
 
+// NIC says where a new container's eth0 goes. The zero NIC keeps the
+// profile's: the tenant's own bridge, behind NAT.
+type NIC struct {
+	// Network is a managed network to attach eth0 to instead, such as the
+	// host's LAN. The project's restricted.networks.access still decides.
+	Network string
+	// NetworkConfig is cloud-init network configuration for a fixed
+	// address; empty means the image's own DHCP client asks for one.
+	NetworkConfig string
+	// Address is recorded on the instance next to NetworkConfig, so the
+	// console knows which addresses its tenant has handed out.
+	Address string
+}
+
+// CloudVariant is the image alias that carries cloud-init, which a fixed
+// address needs. images.linuxcontainers.org publishes one per image.
+func CloudVariant(alias string) string { return alias + "/cloud" }
+
 // Launch creates and starts a container from an image alias. The image
 // server is fixed; the caller chooses only the alias, and the web app only
 // passes aliases from the operator's list.
-func (c *ProjectClient) Launch(ctx context.Context, name, image string, memory int64, createdBy string) error {
+func (c *ProjectClient) Launch(ctx context.Context, name, image string, memory int64, createdBy string, nic NIC) error {
 	if err := names.Instance(name); err != nil {
 		return err
 	}
 	if memory <= 0 {
 		return limits.ErrBadRequest
 	}
-	return c.api.CreateInstance(ctx, c.project, InstancePost{
+	post := InstancePost{
 		Name: name, Type: "container", Start: true, Profiles: []string{"default"},
 		Source: InstanceSource{Type: "image", Server: ImageServer, Protocol: ImageProtocol, Alias: image},
 		Config: map[string]string{"limits.memory": limits.IncusSize(memory), KeyImage: image, KeyCreatedBy: createdBy},
-	})
+	}
+	if nic.Network != "" {
+		post.Devices = map[string]map[string]string{"eth0": {"type": "nic", "name": "eth0", "network": nic.Network}}
+	}
+	if nic.NetworkConfig != "" {
+		post.Source.Alias = CloudVariant(image)
+		post.Config[KeyNetworkConfig] = nic.NetworkConfig
+		post.Config[KeyLANAddress] = nic.Address
+	}
+	return c.api.CreateInstance(ctx, c.project, post)
 }
 
 func (c *ProjectClient) SetState(ctx context.Context, name, action string) error {
