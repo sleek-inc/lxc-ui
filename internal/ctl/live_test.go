@@ -76,7 +76,7 @@ func TestLiveIncus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if drift := tenancy.CheckPolicy(proj); len(drift) > 0 {
+	if drift := tenancy.CheckPolicy(proj, nil); len(drift) > 0 {
 		t.Errorf("the daemon stored a different policy than was sent: %v", drift)
 	}
 	t.Logf("project config as stored: %v", proj.Config)

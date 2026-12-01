@@ -122,7 +122,11 @@ func (e *Env) tenantAdd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	spec := tenancy.Spec{Project: *project, Containers: *containers, Memory: *memory}
+	keys, err := e.lanKeys(*project)
+	if err != nil {
+		return err
+	}
+	spec := tenancy.Spec{Project: *project, Containers: *containers, Memory: *memory, LAN: keys}
 	steps, err := tenancy.Ensure(ctx, e.Admin(), st, spec, *dryRun)
 	e.printSteps(steps, *dryRun)
 	if err != nil {
@@ -253,6 +257,17 @@ func (e *Env) tenantRemove(ctx context.Context, args []string) error {
 		e.printSteps(steps, false)
 		if err != nil {
 			return e.logged("tenant remove "+email, fmt.Errorf("%w. %s is already locked out; run the same command again to finish", err, email))
+		}
+	}
+	if len(others) == 0 {
+		if c, ok, err := e.readLAN(); err == nil && ok {
+			if _, had := c.Tenants[project]; had {
+				delete(c.Tenants, project)
+				if err := e.writeLAN(c); err != nil {
+					return e.logged("tenant remove "+email, err)
+				}
+				e.step("ok", "freed the LAN addresses of project "+project)
+			}
 		}
 	}
 	e.accessTodo("remove", email)

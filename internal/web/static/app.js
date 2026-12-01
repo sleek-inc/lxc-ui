@@ -42,6 +42,7 @@
     var project = launch.getAttribute("data-project");
     var freeMem = Number(launch.getAttribute("data-free-memory")), freeSlots = Number(launch.getAttribute("data-free-slots"));
     var taken = (launch.getAttribute("data-taken") || "").split(" ");
+    var net = launch.querySelector("select[data-lan-network]"), staticBox = launch.querySelector("[data-lan-static]");
     var fmt = function (b) {
       if (b < 1073741824) { return Math.round(b / 1048576) + " MiB"; }
       var t = Math.round(b * 10 / 1073741824);
@@ -61,7 +62,11 @@
       help.classList.toggle("lx-help--error", !!err);
       go.disabled = !!err;
       cmd.hidden = !ok;
-      if (ok) { cmd.querySelector("code").textContent = "incus launch images:" + image.value + " " + n + " --project " + project + " -c limits.memory=" + flag(m); }
+      var mode = net ? net.value : "nat", img = image.value, extra = "";
+      if (staticBox) { staticBox.hidden = mode !== "lan-static"; }
+      if (mode === "lan-static") { img += "/cloud"; extra = " --network lxcui-lan -c cloud-init.network-config=\u2026"; }
+      if (mode === "lan-dhcp") { extra = " --network lxcui-lan"; }
+      if (ok) { cmd.querySelector("code").textContent = "incus launch images:" + img + " " + n + " --project " + project + " -c limits.memory=" + flag(m) + extra; }
     };
     launch.addEventListener("input", update);
     launch.addEventListener("change", update);

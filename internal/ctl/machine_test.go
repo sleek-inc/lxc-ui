@@ -406,7 +406,7 @@ func (m *machine) launch(project, name string) {
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	if err := api.InProject(project).Launch(ctx, name, "debian/13", 256<<20, "test"); err != nil {
+	if err := api.InProject(project).Launch(ctx, name, "debian/13", 256<<20, "test", incus.NIC{}); err != nil {
 		m.t.Fatal(err)
 	}
 }

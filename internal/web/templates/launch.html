@@ -10,6 +10,16 @@
   <label><span class="lx-label">Memory limit</span>
     <select class="lx-input" name="memory"{{if .MemoryError}} aria-invalid="true" aria-describedby="memory-error"{{end}}>{{range .Memory}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
     {{- if .MemoryError}}<p class="lx-help lx-help--error" id="memory-error">{{.MemoryError}}</p>{{end}}</label>
+  {{- with .LAN}}
+  <label><span class="lx-label">Network</span>
+    <select class="lx-input" name="network" data-lan-network>{{range .Networks}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  <div data-lan-static{{if not .Static}} hidden{{end}}>
+  <label><span class="lx-label">LAN address</span>
+    <input class="lx-input" name="address" value="{{.Address}}" inputmode="decimal" autocomplete="off" spellcheck="false"{{if .AddressError}} aria-invalid="true" aria-describedby="address-error"{{end}}>
+    {{- if .AddressError}}<p class="lx-help lx-help--error" id="address-error">{{.AddressError}}</p>{{end}}</label>
+  <p class="lx-help">This project's LAN addresses are {{.Range}}. The container gets prefix {{.Prefix}}, gateway {{.Gateway}} and DNS {{.DNS}}, set through cloud-init, so the image's cloud variant is used.</p>
+  </div>
+  {{- else}}<input type="hidden" name="network" value="nat">{{end}}
   <p class="lx-help" id="launch-help">{{.Help}}</p>
   <div id="launch-cmd">{{template "cmd" .Command}}</div>
   <div class="lx-filter"><button class="lx-btn lx-btn--primary" type="submit"{{if not .CanLaunch}} disabled{{end}}>Launch instance</button><a class="lx-btn lx-btn--quiet" href="{{.Base}}/instances">Cancel</a></div>

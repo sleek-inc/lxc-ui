@@ -26,6 +26,13 @@ const usage = `lxc-uictl administers an lxc-ui machine. Every change to the mach
   lxc-uictl tenant list
   lxc-uictl tenant add EMAIL [--project NAME] [--containers N] [--memory SIZE] [--dry-run]
   lxc-uictl tenant remove EMAIL (--dry-run | --confirm PROJECT)
+  lxc-uictl tenant lan EMAIL (--grant [--addresses N] | --revoke) [--dry-run]
+                                        let a tenant put containers on the LAN, or stop it
+  lxc-uictl network lan show
+  lxc-uictl network lan enable --range CIDR [--interface IF] [--gateway IP] [--dns LIST] [--dry-run]
+                                        put a macvlan network on the host's LAN, and a host shim to it
+  lxc-uictl network lan disable [--dry-run]
+  lxc-uictl network lan up              put the host shim back (run at boot by lxc-ui-lan.service)
   lxc-uictl upgrade [--check] [--to vX.Y.Z]
   lxc-uictl version
 
@@ -103,8 +110,12 @@ func (e *Env) dispatch(ctx context.Context, args []string) error {
 			return e.tenantAdd(ctx, rest[1:])
 		case "remove":
 			return e.tenantRemove(ctx, rest[1:])
+		case "lan":
+			return e.tenantLAN(ctx, rest[1:])
 		}
-		return usagef("tenant needs list, add or remove")
+		return usagef("tenant needs list, add, remove or lan")
+	case "network":
+		return e.network(ctx, rest)
 	case "upgrade":
 		return e.upgrade(ctx, rest)
 	case "setup":

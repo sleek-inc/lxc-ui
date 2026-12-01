@@ -39,10 +39,23 @@ The `lxc-ui-auditor` agent reviews what was changed and by whom. It reads and ne
 lxc-ui.socket, lxc-ui.service          socket-activated, sandboxed
 cloudflared-lxc-ui.service             the tunnel, as user cloudflared
 lxc-ui-firewall.service                loads the firewall table
+/etc/lxc-ui/lan.json                   the LAN, its container range and each tenant's slice (only if enabled)
+lxc-ui-lan.service                     puts the host's LAN shim back at boot (only if enabled)
 ```
 
 A tenant is four things, created and removed together by `lxc-uictl tenant`:
 a line in the tenant map, a restricted Incus project, a bridge of its own (`lxt1`, `lxt2`, …), and a client certificate restricted to that project. A fifth thing lives at Cloudflare: the email in the Access policy. No Cloudflare token is kept on this machine, so that one edit is the operator's, by hand. `lxc-uictl` prints it as a `todo` line. Pass it on every time.
+
+## Container networking
+
+By default every container is private: it sits on its tenant's own bridge and reaches the outside through NAT. That is right for a host on a public network.
+
+On a private network the operator can also put containers on the LAN itself. This is two steps, both through `lxc-uictl`:
+
+1. `sudo lxc-uictl network lan enable --range CIDR [--dry-run]` once per host. It reads the uplink, subnet, gateway and name servers from the kernel and the resolver, creates the Incus macvlan network `lxcui-lan` on the uplink, and a host shim `lxcui-shim` with a route to the range so the host can reach those containers. Ask the operator for a range outside the LAN's DHCP pool; lxc-ui cannot see the pool. Show `--dry-run` first. `network lan show` reads it back.
+2. `sudo lxc-uictl tenant lan EMAIL --grant [--addresses N]` per tenant. The tenant gets a slice of the range (16 addresses by default), and its launch form offers "LAN, fixed address" (the default, prefilled), "LAN, address from the LAN's DHCP" and "Private, behind NAT". `--revoke` takes it away once the tenant has no LAN containers.
+
+Before a grant, say plainly what it means: that tenant's LAN containers can reach every device on the LAN, and the per-tenant ACL, the address filters and the host firewall's bridge rules do not apply to them. Grant it only to tenants the operator trusts on that LAN. Verify fails if a project can reach `lxcui-lan` without a grant in `lan.json`.
 
 ## Invariants
 
@@ -51,7 +64,7 @@ These hold whatever the operator asks for. If a request needs one of them broken
 1. Never add `lxcui` to a group or a sudo rule. Membership in `incus-admin`, `incus`, `lxd` or `docker` is root on this host, so any bug in the web app would become a root shell.
 2. Never open a listening port or loosen the firewall. The web app has no TCP port. The Incus API stays on `127.0.0.1:8443`.
 3. Never set `restricted=false` or `security.privileged=true` on a tenant project or instance, and never loosen any `restricted.*` key, add a host path as a disk, or enable nesting for a tenant.
-4. Never edit by hand what `lxc-uictl` manages: the files in the layout above, the systemd units and their drop-ins, the kit files in `~/.claude`, tenant projects, their default profiles, their bridges, their certificates, the Incus trust store, the `lxcui-tenants` network ACL.
+4. Never edit by hand what `lxc-uictl` manages: the files in the layout above, the systemd units and their drop-ins, the kit files in `~/.claude`, tenant projects, their default profiles, their bridges, their certificates, the Incus trust store, the `lxcui-tenants` network ACL, the `lxcui-lan` network and the `lxcui-shim` interface.
 5. Run `/lxc-verify` after every change and report failures in full. A change is not done until verify passes.
 
 Also:

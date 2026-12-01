@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/sleek-inc/lxc-ui/internal/config"
 	"github.com/sleek-inc/lxc-ui/internal/incus"
+	"github.com/sleek-inc/lxc-ui/internal/lan"
 )
 
 // Fixed names on an installed machine.
@@ -95,6 +97,10 @@ type Env struct {
 	CloudflareAPI string
 	// Arch is the machine architecture in Go's naming.
 	Arch string
+	// Links changes the host's network interfaces: the LAN shim.
+	Links Links
+	// Addrs lists an interface's addresses.
+	Addrs func(iface string) ([]netip.Prefix, error)
 }
 
 // NewEnv is the Env of the real machine.
@@ -107,6 +113,8 @@ func NewEnv(version string) *Env {
 		APIBase:       "https://api.github.com/repos/" + Repo,
 		CloudflareAPI: "https://api.cloudflare.com/client/v4",
 		Arch:          runtime.GOARCH,
+		Links:         newRtnl(lan.Shim),
+		Addrs:         hostAddrs,
 	}
 }
 

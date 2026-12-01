@@ -81,10 +81,39 @@ Tenants use the web UI. Everything above a tenant runs through the kit:
 | `/lxc-verify` | `sudo lxc-uictl verify` | Runs the 19 checks. Offers `lxc-uictl repair` when one fails. |
 | `/lxc-tenant-add EMAIL` | `sudo lxc-uictl tenant add EMAIL` | Previews with `--dry-run`, then creates the project, bridge, certificate and login mapping. |
 | `/lxc-tenant-remove EMAIL` | `sudo lxc-uictl tenant remove EMAIL` | Previews what will be destroyed, then needs the project name typed (`--confirm NAME`). |
+| — | `sudo lxc-uictl network lan enable --range CIDR` | Puts a macvlan network on the host's LAN and a host shim to it. See Networking. |
+| — | `sudo lxc-uictl tenant lan EMAIL --grant` | Lets one tenant launch containers onto the LAN, from its own slice of the range. `--revoke` undoes it. |
 | `/lxc-upgrade` | `sudo lxc-uictl upgrade` | Checks the new release's SHA-256, replaces the binaries, verifies, and rolls back on its own if a check fails. |
 | `lxc-ui-auditor` agent | reads logs and state | Reviews what changed and whether anything was edited by hand. Never writes. |
 
 No Cloudflare token stays on the machine, so one step is always yours: adding an email to, or removing it from, the Access policy in Cloudflare Zero Trust. `lxc-uictl` prints it as a `todo` line. The order keeps that safe. When adding, the project exists before the email is allowed in. When removing, the app answers 403 to that person at once, whether or not the Access entry is gone yet.
+
+## Networking
+
+A container gets its address in one of two ways.
+
+**Private, behind NAT (the default).** Each tenant has its own Incus bridge `lxtN` on `10.87.N.0/24`. The engine's dnsmasq hands out addresses by DHCP and NATs traffic out through the host. An ACL keeps tenants off each other's bridges, MAC and IPv4 filtering stops a container from borrowing another's address, and the host firewall lets containers reach only DHCP and DNS on their own bridge. This is the right choice on a public network.
+
+**On the LAN.** On a private network the operator can let a tenant put containers on the LAN itself:
+
+```sh
+sudo lxc-uictl network lan enable --range 192.168.1.224/27 --dry-run   # then without --dry-run
+sudo lxc-uictl tenant lan alice@example.com --grant
+```
+
+`network lan enable` reads the uplink, subnet, gateway and name servers from the kernel's default route, the uplink's address and the resolver (`/run/systemd/resolve/resolv.conf` where systemd-resolved runs, so not `127.0.0.53`). `--interface`, `--gateway` and `--dns` override what it finds. It creates the Incus macvlan network `lxcui-lan` on the uplink and records everything in `/etc/lxc-ui/lan.json`. The range must lie outside the LAN's DHCP pool; lxc-ui cannot see the pool, so that part is on the operator.
+
+A macvlan host cannot talk to its own macvlan containers over the uplink, so lxc-uictl also creates `lxcui-shim`, a macvlan interface of the host's on the same uplink. It takes the first address of the range and routes the rest of the range through itself, over rtnetlink, with no change to the host's own address or routes. `lxc-ui-lan.service` puts it back at boot. Containers that took a DHCP address outside the range are reachable from the LAN but not from the host.
+
+A granted tenant gets a slice of the range (16 addresses unless `--addresses` says otherwise), and its launch form offers three networks:
+
+| Choice | What the container gets |
+|---|---|
+| LAN, fixed address (default) | An address from the tenant's slice, prefilled with the first free one, plus the LAN's prefix, gateway and DNS, written through `cloud-init.network-config`. The image's `/cloud` variant is used for this. |
+| LAN, address from the LAN's DHCP | The LAN's own DHCP server picks. |
+| Private, behind NAT | The tenant's bridge, as above. |
+
+LAN containers are on the LAN: they can reach every device there, and the tenant ACL, the address filters and the host firewall's bridge rules do not apply to them. Grant LAN access only to tenants you trust on that network. `lxc-uictl verify` fails if a project can reach `lxcui-lan` without a grant in `lan.json`, and `repair tenancy` takes such access away. The uplink must be wired: macvlan does not work over Wi-Fi.
 
 ## What verify checks
 
@@ -108,6 +137,7 @@ Audience, issuer and expiry handling of the token cannot be probed on a live hos
 - The storage pool is the `dir` driver, which has no per-instance disk quota. Limits cover instances and memory.
 - `lxc-uictl upgrade` replaces binaries and the kit. A release that changes a systemd unit, the firewall table or an install step is installed by re-running its pinned installer.
 - Debian and Ubuntu only.
+- LAN networking is IPv4 only, and the host can reach only those LAN containers whose address is in the range.
 
 ## Development
 

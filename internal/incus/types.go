@@ -13,6 +13,11 @@ import (
 const (
 	KeyImage     = "user.lxcui.image"      // the image alias the tenant picked
 	KeyCreatedBy = "user.lxcui.created-by" // the email that launched it
+	// KeyLANAddress is the fixed LAN address lxc-ui gave the instance.
+	// It matches lan.KeyAddress.
+	KeyLANAddress = "user.lxcui.lan.address"
+	// KeyNetworkConfig is cloud-init's network configuration.
+	KeyNetworkConfig = "cloud-init.network-config"
 )
 
 // ImageServer is the only image source lxc-ui ever names. Tenants choose an
