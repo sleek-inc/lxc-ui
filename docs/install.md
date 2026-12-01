@@ -1,0 +1,36 @@
+# Installing LXC UI
+
+[Back to the README](../README.md)
+
+## Requirements
+
+- Debian 13 or Ubuntu 24.04, on x86_64 or aarch64, with systemd and cgroup v2. These two are what the installer is tested on, with the distribution's own Incus 6.0 packages. On Debian 12 and Ubuntu 22.04 the installer takes Incus from the Zabbly repository instead; that path checks the repository's signing key but has not been run end to end.
+- Root access through `sudo`.
+- A domain on Cloudflare with Zero Trust enabled (a team name chosen), and a hostname under it for the console.
+- A Cloudflare API token for the install. It is used once and stored nowhere. Create it under My Profile > API Tokens > Create Custom Token with:
+
+  | Scope | Permission |
+  |---|---|
+  | Account | Cloudflare Tunnel: Edit |
+  | Account | Access: Apps and Policies: Edit |
+  | Account | Access: Organizations, Identity Providers, and Groups: Read |
+  | Zone (the console's zone only) | Zone: Read |
+  | Zone (the console's zone only) | DNS: Edit |
+
+- [Claude Code](https://claude.com/claude-code) on the host for day-to-day administration. The installer puts a skill, five commands and an auditor agent into `~/.claude`.
+
+## Install
+
+Run the install command from the [README](../README.md#try-it), or paste its [agent prompt](../README.md#or-let-an-agent-do-it) into Claude Code on the host. Both are pinned to a release tag, and the script installs exactly that release after checking its SHA-256. It asks for three things: the hostname, the first admin's email, and the API token. It takes them from the terminal, or from `LXCUI_HOSTNAME`, `LXCUI_ADMIN_EMAIL` and `CLOUDFLARE_API_TOKEN` in the environment. It is idempotent: run it again and it repairs drift and changes nothing else.
+
+It runs in seven phases:
+
+| Phase | What it does |
+|---|---|
+| 1 Preflight | Checks systemd, cgroup v2, architecture, distribution and free subuid ranges. Stops before changing anything if one is missing. |
+| 2 Packages | Incus, cloudflared and nftables from signed repositories whose keys are pinned by fingerprint. |
+| 3 Engine | `incus admin init --preseed` from a fixed YAML on a fresh machine; the API on `127.0.0.1:8443` either way. |
+| 4 App | Users `lxcui` and `cloudflared`, the two binaries after their SHA-256 matches, the systemd units, the unix socket. |
+| 5 Edge | Firewall: inbound dropped, SSH kept on the port it had. LLMNR and mDNS switched off where systemd-resolved runs, so it stops listening on every address. Then, through the Cloudflare API: tunnel, Access policy and application, and the DNS record last. |
+| 6 Claude Code kit | Skill, commands and auditor agent into `~/.claude` of the user who ran sudo. |
+| 7 Verify | `lxc-uictl verify`. One failed check makes the install exit non-zero. |
