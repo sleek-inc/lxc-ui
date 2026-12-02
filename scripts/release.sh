@@ -3,7 +3,7 @@
 # Builds one release into dist/: both binaries for amd64 and arm64, the kit
 # archive, a copy of install.sh, and SHA256SUMS, the release manifest.
 #
-#   scripts/release.sh v0.1.1
+#   scripts/release.sh v0.2.0
 #
 # SHA256SUMS lists every asset and also every file inside the kit archive,
 # so `lxc-uictl verify` can compare installed files one by one.
