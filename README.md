@@ -38,7 +38,7 @@ You need:
 Then run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.1.1/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.2.0/install.sh | sudo bash
 ```
 
 It asks for the hostname, your email and the token, installs exactly the pinned release after checking its SHA-256, and finishes by running the 19 checks. Run it again any time: it repairs drift and changes nothing else. [docs/install.md](docs/install.md) has the seven phases and what each one changes.
@@ -50,7 +50,7 @@ Paste this into Claude Code on the host:
 ```text
 Install lxc-ui on this machine. I have sudo.
 
-1. Fetch https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.1.1/install.sh and read it. Tell me in a few lines what it will change before you run anything.
+1. Fetch https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.2.0/install.sh and read it. Tell me in a few lines what it will change before you run anything.
 2. Ask me for three things: the hostname to serve on, the first admin's email, and a Cloudflare API token scoped to Cloudflare Tunnel: Edit, Access: Apps and Policies: Edit and Access: Organizations, Identity Providers, and Groups: Read on the account, and Zone: Read and DNS: Edit for that zone. If I do not have a token, walk me through creating one. Do not echo the token or write it to a file.
 3. Run the installer with those answers. Do not perform by hand any step the installer performs. If a step fails, show me the step and its output, then stop.
 4. Run `sudo lxc-uictl verify` and show me every line. If any check fails, the install is not complete. Say so and help me fix that check only.
@@ -78,9 +78,9 @@ One step always stays with you, because no Cloudflare token stays on the machine
 
 Each command runs `sudo lxc-uictl` underneath; [docs/operating.md](docs/operating.md) lists the exact calls. To put containers on your LAN, see [docs/networking.md](docs/networking.md).
 
-## Not in v0.1
+## Not in v0.2
 
-v0.1 is an early release. Before you install it, know that:
+v0.2 is an early release. Before you install it, know that:
 
 - It has not yet been installed against a real Cloudflare account. The tunnel, the Access application and a login through Access are tested against stand-ins only; see [docs/development.md](docs/development.md).
 - There is no in-browser console. Use `incus exec` on the host.
