@@ -8,7 +8,7 @@ go test ./...                 # unit, handler and verify tests, against a fake I
 bash tests/install_test.sh    # the installer, against stand-in commands in a scratch root
 tests/live/run.sh debian:13   # a real install in a disposable container: systemd, Incus, apt, the firewall
 shellcheck install.sh scripts/*.sh tests/install_test.sh tests/live/*.sh
-scripts/release.sh v0.2.0     # reproducible build into dist/ with SHA256SUMS
+scripts/release.sh v0.2.1     # reproducible build into dist/ with SHA256SUMS
 ```
 
 ```
