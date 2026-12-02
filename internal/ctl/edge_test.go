@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sleek-inc/lxc-ui/internal/config"
 )
@@ -30,12 +31,15 @@ type fakeCloudflare struct {
 	mu          sync.Mutex
 	calls       []string
 	tokenStatus string
-	orgMissing  bool
-	tunnels     []map[string]string
-	policies    []map[string]any
-	apps        []map[string]any
-	records     []map[string]any
-	secrets     []string
+	// accountToken makes the token an account-owned one: refused by the
+	// user endpoint, verified by the account's.
+	accountToken bool
+	orgMissing   bool
+	tunnels      []map[string]string
+	policies     []map[string]any
+	apps         []map[string]any
+	records      []map[string]any
+	secrets      []string
 }
 
 func (f *fakeCloudflare) handler(t *testing.T) http.Handler {
@@ -62,6 +66,16 @@ func (f *fakeCloudflare) handler(t *testing.T) http.Handler {
 		acct := "/accounts/" + cfAccount
 		switch r.Method + " " + r.URL.Path {
 		case "GET /user/tokens/verify":
+			if f.accountToken {
+				fail(w, 401, "Invalid API Token")
+				return
+			}
+			ok(w, map[string]string{"id": "tok", "status": f.tokenStatus})
+		case "GET " + acct + "/tokens/verify":
+			if !f.accountToken {
+				fail(w, 401, "Invalid API Token")
+				return
+			}
 			ok(w, map[string]string{"id": "tok", "status": f.tokenStatus})
 		case "GET /zones":
 			if r.URL.Query().Get("name") == "example.com" {
@@ -245,15 +259,37 @@ func TestEdgeApplyCreatesEverythingInOrder(t *testing.T) {
 	}
 }
 
+// An account-owned token (cfat_...) is refused by /user/tokens/verify and
+// verified through its account instead. Found on the first real install.
+func TestEdgeApplyAcceptsAnAccountToken(t *testing.T) {
+	m, f := newEdge(t)
+	f.accountToken = true
+	var slept time.Duration
+	m.e.Sleep = func(d time.Duration) { slept += d }
+	code, out := m.run("edge", "apply", "--hostname", testHost, "--email", "admin@example.com")
+	if code != 0 || f.index("GET /accounts/"+cfAccount+"/tokens/verify") < 0 {
+		t.Fatalf("edge apply with an account token: %d\n%s\n%v", code, out, f.calls)
+	}
+	// A new DNS record is left to settle before verify looks it up.
+	if slept != dnsSettle || !strings.Contains(out, "wait          60 s for the record") {
+		t.Fatalf("slept %v after creating the record\n%s", slept, out)
+	}
+	slept = 0
+	if code, _ := m.run("edge", "apply", "--hostname", testHost, "--email", "admin@example.com"); code != 0 || slept != 0 {
+		t.Fatalf("second run: %d, slept %v for a record already in place", code, slept)
+	}
+}
+
 func TestEdgeApplyStopsBeforeDNSWhenSomethingIsWrong(t *testing.T) {
 	cases := map[string]struct {
 		prep func(m *machine, f *fakeCloudflare)
 		want string
 	}{
-		"token not active":        {func(m *machine, f *fakeCloudflare) { f.tokenStatus = "disabled" }, "the API token is disabled"},
-		"token wrong":             {func(m *machine, f *fakeCloudflare) { m.e.Getenv = func(string) string { return "wrong-token" } }, "the API token was refused"},
-		"no token":                {func(m *machine, f *fakeCloudflare) { m.e.Getenv = func(string) string { return "" } }, "CLOUDFLARE_API_TOKEN"},
-		"zero trust never set up": {func(m *machine, f *fakeCloudflare) { f.orgMissing = true }, "cannot read the Zero Trust team domain"},
+		"token not active":         {func(m *machine, f *fakeCloudflare) { f.tokenStatus = "disabled" }, "the API token is disabled"},
+		"account token not active": {func(m *machine, f *fakeCloudflare) { f.accountToken, f.tokenStatus = true, "disabled" }, "the API token is disabled"},
+		"token wrong":              {func(m *machine, f *fakeCloudflare) { m.e.Getenv = func(string) string { return "wrong-token" } }, "the API token was refused"},
+		"no token":                 {func(m *machine, f *fakeCloudflare) { m.e.Getenv = func(string) string { return "" } }, "CLOUDFLARE_API_TOKEN"},
+		"zero trust never set up":  {func(m *machine, f *fakeCloudflare) { f.orgMissing = true }, "cannot read the Zero Trust team domain"},
 		"tunnel exists without its secret here": {func(m *machine, f *fakeCloudflare) {
 			f.tunnels = []map[string]string{{"id": cfTunnel, "name": "lxc-ui-" + testHost}}
 		}, "its secret is not on this machine"},

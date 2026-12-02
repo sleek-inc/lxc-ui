@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/sleek-inc/lxc-ui/internal/config"
 	"github.com/sleek-inc/lxc-ui/internal/names"
@@ -141,19 +142,28 @@ func (e *Env) edgeApply(ctx context.Context, args []string) error {
 	}
 	c := &cloudflare{ctx: ctx, e: e, token: token}
 
-	// 0. The token.
+	// 0. The token. A user token verifies at /user/tokens/verify. An
+	// account-owned token (cfat_...) is refused there and verifies at
+	// /accounts/ID/tokens/verify instead, which needs the account ID that
+	// only the zone lookup gives.
 	var verify struct {
 		Status string `json:"status"`
 	}
-	if err := c.call(http.MethodGet, "/user/tokens/verify", nil, nil, &verify); err != nil {
-		return fmt.Errorf("the API token was refused: %w", err)
+	userErr := c.call(http.MethodGet, "/user/tokens/verify", nil, nil, &verify)
+	zone, err := c.zoneFor(*hostname)
+	if err != nil {
+		if userErr != nil {
+			return fmt.Errorf("the API token was refused: %w", userErr)
+		}
+		return err
+	}
+	if userErr != nil {
+		if err := c.call(http.MethodGet, "/accounts/"+url.PathEscape(zone.Account.ID)+"/tokens/verify", nil, nil, &verify); err != nil {
+			return fmt.Errorf("the API token was refused both as a user token (%v) and as a token of account %s (%v)", userErr, zone.Account.ID, err)
+		}
 	}
 	if verify.Status != "active" {
 		return fmt.Errorf("the API token is %s, not active", verify.Status)
-	}
-	zone, err := c.zoneFor(*hostname)
-	if err != nil {
-		return err
 	}
 	acct := "/accounts/" + url.PathEscape(zone.Account.ID)
 	var org struct {
@@ -346,10 +356,20 @@ ingress:
 			return err
 		}
 		e.step("ok", "DNS record "+*hostname+" -> "+target)
+		// Nothing on this machine may look the name up before the record
+		// has reached Cloudflare's name servers. A resolver that asks too
+		// early remembers the miss for the zone's negative-cache time,
+		// 30 minutes on the zone of the first real install, and verify's
+		// Access check then fails for that long.
+		e.step("wait", fmt.Sprintf("%d s for the record to reach Cloudflare's name servers before anything looks it up", int(dnsSettle/time.Second)))
+		e.sleep(dnsSettle)
 	}
 	e.step("todo", "revoke the Cloudflare API token now. It was used once and is stored nowhere on this machine")
 	return nil
 }
+
+// dnsSettle is how long edge apply waits after creating the DNS record.
+const dnsSettle = 60 * time.Second
 
 func validUUID(s string) bool {
 	if len(s) != 36 {

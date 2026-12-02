@@ -175,6 +175,72 @@ func TestEnsureRepairsPolicyDrift(t *testing.T) {
 	}
 }
 
+// Incus 6.0.5 answers a project PATCH by replacing the whole config with the
+// keys sent. A repair of one key must therefore never PATCH, and must leave
+// every other key, the limits and the features in place.
+func TestEnsureRepairKeepsTheRestOfTheConfig(t *testing.T) {
+	w := newWorld(t)
+	w.ensure(t, "alice")
+	before, _ := w.admin.Project(ctx, "alice")
+	w.d.SetProjectConfig("alice", "restricted.devices.proxy", "allow")
+	w.ensure(t, "alice")
+	for _, c := range w.d.Calls() {
+		if strings.HasPrefix(c, "PATCH /1.0/projects/") {
+			t.Fatalf("Ensure sent %s; Incus 6.0.5 replaces the whole config on a project PATCH", c)
+		}
+	}
+	after, _ := w.admin.Project(ctx, "alice")
+	if !reflect.DeepEqual(before.Config, after.Config) {
+		t.Fatalf("repair changed more than the drifted key:\nbefore %v\nafter  %v", before.Config, after.Config)
+	}
+}
+
+// A project whose config was wiped by such a PATCH gets its policy, its
+// features and limits back.
+func TestEnsureRestoresAWipedConfig(t *testing.T) {
+	w := newWorld(t)
+	w.ensure(t, "alice")
+	p, _ := w.admin.Project(ctx, "alice")
+	for k := range p.Config {
+		if k != "restricted.networks.access" {
+			w.d.SetProjectConfig("alice", k, "")
+		}
+	}
+	p, _ = w.admin.Project(ctx, "alice")
+	bad := CheckPolicy(p, nil)
+	for _, want := range []string{"restricted=", "features.profiles=", "limits.containers is unset", "limits.memory is unset"} {
+		found := false
+		for _, b := range bad {
+			found = found || strings.HasPrefix(b, want)
+		}
+		if !found {
+			t.Errorf("CheckPolicy of a wiped project does not report %q: %v", want, bad)
+		}
+	}
+	w.ensure(t, "alice")
+	p, _ = w.admin.Project(ctx, "alice")
+	if bad := CheckPolicy(p, nil); len(bad) != 0 {
+		t.Fatalf("still short of the policy: %v", bad)
+	}
+	if p.Config["limits.containers"] != "3" || p.Config["limits.memory"] != "2GiB" {
+		t.Errorf("limits = %q, %q; want them put back from the spec", p.Config["limits.containers"], p.Config["limits.memory"])
+	}
+}
+
+// A repair keeps the operator's limits: only a missing limit is put back.
+func TestEnsureKeepsCustomLimits(t *testing.T) {
+	w := newWorld(t)
+	w.ensure(t, "alice")
+	w.d.SetProjectConfig("alice", "limits.containers", "7")
+	if _, err := Ensure(ctx, w.admin, w.st, Spec{Project: "alice"}, false); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := w.admin.Project(ctx, "alice")
+	if p.Config["limits.containers"] != "7" || p.Config["limits.memory"] != "2GiB" {
+		t.Fatalf("limits = %q, %q; want 7, 2GiB", p.Config["limits.containers"], p.Config["limits.memory"])
+	}
+}
+
 func TestEnsureReplacesAWidenedCertificate(t *testing.T) {
 	w := newWorld(t)
 	w.ensure(t, "alice")
@@ -254,9 +320,11 @@ func TestAliceCannotCrossIntoBobOrOutOfPolicy(t *testing.T) {
 		"read bob's profile":             func() error { _, err := alice.Profile(ctx, "bob", "default"); return err },
 		"list every project's instances": func() error { _, err := alice.AllInstances(ctx); return err },
 		"create a project":               func() error { return alice.CreateProject(ctx, incus.Project{Name: "mine"}) },
-		"unrestrict own project":         func() error { return alice.PatchProject(ctx, "alice", map[string]string{"restricted": "false"}) },
-		"raise own limits":               func() error { return alice.PatchProject(ctx, "alice", map[string]string{"limits.containers": "999"}) },
-		"delete bob's project":           func() error { return alice.DeleteProject(ctx, "bob") },
+		"unrestrict own project":         func() error { return alice.UpdateProjectConfig(ctx, "alice", map[string]string{"restricted": "false"}) },
+		"raise own limits": func() error {
+			return alice.UpdateProjectConfig(ctx, "alice", map[string]string{"limits.containers": "999"})
+		},
+		"delete bob's project": func() error { return alice.DeleteProject(ctx, "bob") },
 		"add a certificate": func() error {
 			return alice.AddCertificate(ctx, incus.Certificate{Name: "x", Type: "client", Certificate: "AAAA"})
 		},

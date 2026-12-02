@@ -148,10 +148,21 @@ type operation struct {
 // operation to finish. out, if not nil, receives the metadata of a
 // synchronous answer.
 func (a *API) call(ctx context.Context, method, path string, q url.Values, body, out any) error {
-	env, err := a.roundTrip(ctx, method, path, q, body)
+	_, err := a.callETag(ctx, method, path, q, body, out, "")
+	return err
+}
+
+// callETag is call with an If-Match header, when ifMatch is not empty, and
+// it returns the ETag header of a synchronous answer.
+func (a *API) callETag(ctx context.Context, method, path string, q url.Values, body, out any, ifMatch string) (string, error) {
+	env, etag, err := a.send(ctx, method, path, q, body, ifMatch)
 	if err != nil {
-		return err
+		return "", err
 	}
+	return etag, a.finish(ctx, method, path, env, out)
+}
+
+func (a *API) finish(ctx context.Context, method, path string, env *envelope, out any) error {
 	switch env.Type {
 	case "sync":
 		if out != nil && len(env.Metadata) > 0 {
@@ -167,8 +178,15 @@ func (a *API) call(ctx context.Context, method, path string, q url.Values, body,
 }
 
 func (a *API) roundTrip(ctx context.Context, method, path string, q url.Values, body any) (*envelope, error) {
+	env, _, err := a.send(ctx, method, path, q, body, "")
+	return env, err
+}
+
+// send performs one request and returns its envelope and ETag header.
+
+func (a *API) send(ctx context.Context, method, path string, q url.Values, body any, ifMatch string) (*envelope, string, error) {
 	if !strings.HasPrefix(path, "/1.0") {
-		return nil, fmt.Errorf("incus: refusing path %q", path)
+		return nil, "", fmt.Errorf("incus: refusing path %q", path)
 	}
 	u := a.base + path
 	if len(q) > 0 {
@@ -178,35 +196,38 @@ func (a *API) roundTrip(ctx context.Context, method, path string, q url.Values, 
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, rd)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if ifMatch != "" {
+		req.Header.Set("If-Match", ifMatch)
+	}
 	resp, err := a.hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("incus: %s %s: %w", method, path, err)
+		return nil, "", fmt.Errorf("incus: %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return nil, fmt.Errorf("incus: %s %s: %w", method, path, err)
+		return nil, "", fmt.Errorf("incus: %s %s: %w", method, path, err)
 	}
 	if len(raw) > maxBody {
-		return nil, fmt.Errorf("incus: %s %s: answer is too large", method, path)
+		return nil, "", fmt.Errorf("incus: %s %s: answer is too large", method, path)
 	}
 	var env envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		if resp.StatusCode >= 400 {
-			return nil, &Error{Code: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
+			return nil, "", &Error{Code: resp.StatusCode, Message: http.StatusText(resp.StatusCode)}
 		}
-		return nil, fmt.Errorf("incus: %s %s: answer is not JSON", method, path)
+		return nil, "", fmt.Errorf("incus: %s %s: answer is not JSON", method, path)
 	}
 	if env.Type == "error" || resp.StatusCode >= 400 {
 		c := env.ErrorCode
@@ -217,9 +238,9 @@ func (a *API) roundTrip(ctx context.Context, method, path string, q url.Values, 
 		if msg == "" {
 			msg = http.StatusText(c)
 		}
-		return nil, &Error{Code: c, Message: msg}
+		return nil, "", &Error{Code: c, Message: msg}
 	}
-	return &env, nil
+	return &env, resp.Header.Get("ETag"), nil
 }
 
 // wait long-polls an operation until it succeeds, fails, or ctx ends.

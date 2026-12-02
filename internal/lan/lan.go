@@ -160,6 +160,9 @@ func Format(c Config) []byte {
 }
 
 // Allocate finds the first free aligned slice of size addresses in Range.
+// The slice that holds the host's shim address comes last: a container can
+// never take that address, so the slice would hold one address fewer than
+// asked for. It is handed out only when no other slice is free.
 func (c Config) Allocate(size int) (netip.Prefix, error) {
 	bits := 0
 	for n := 1; n < size; n <<= 1 {
@@ -182,14 +185,19 @@ func (c Config) Allocate(size int) (netip.Prefix, error) {
 			taken = append(taken, p)
 		}
 	}
+	shim := c.ShimAddress()
+	var withShim netip.Prefix
 	for a := r.Addr(); r.Contains(a); {
 		cand := netip.PrefixFrom(a, want)
 		free := true
 		for _, t := range taken {
 			free = free && !t.Overlaps(cand)
 		}
-		if free {
+		switch {
+		case free && !cand.Contains(shim):
 			return cand, nil
+		case free && !withShim.IsValid():
+			withShim = cand
 		}
 		next, ok := addN(a, uint32(size))
 		if !ok {
@@ -197,7 +205,20 @@ func (c Config) Allocate(size int) (netip.Prefix, error) {
 		}
 		a = next
 	}
+	if withShim.IsValid() {
+		return withShim, nil
+	}
 	return netip.Prefix{}, fmt.Errorf("the range %s has no free slice of %d addresses left", r, size)
+}
+
+// Usable is how many addresses of a slice a container can take: all of them
+// but the host's shim address, if the slice holds it.
+func (c Config) Usable(slice netip.Prefix) int {
+	n := 1 << (32 - slice.Bits())
+	if slice.Contains(c.ShimAddress()) {
+		n--
+	}
+	return n
 }
 
 func addN(a netip.Addr, n uint32) (netip.Addr, bool) {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sleek-inc/lxc-ui/internal/incus/incusfake"
 	"github.com/sleek-inc/lxc-ui/internal/lan"
 	"github.com/sleek-inc/lxc-ui/internal/tenancy"
 )
@@ -116,11 +117,11 @@ func TestLANEnableGrantRevokeDisable(t *testing.T) {
 
 	// Grant alice a slice.
 	code, out = m.run("tenant", "lan", aliceEmail, "--grant")
-	if code != 0 || !strings.Contains(out, "project alice may attach containers to lxcui-lan, addresses 192.168.1.224/28") {
+	if code != 0 || !strings.Contains(out, "project alice may attach containers to lxcui-lan, addresses 192.168.1.240/28") {
 		t.Fatalf("grant: %d\n%s", code, out)
 	}
 	p, _ := m.d.Admin().Project(ctx, "alice")
-	if p.Config[lan.KeyRange] != "192.168.1.224/28" || p.Config[lan.KeyGateway] != "192.168.1.1" ||
+	if p.Config[lan.KeyRange] != "192.168.1.240/28" || p.Config[lan.KeyGateway] != "192.168.1.1" ||
 		p.Config[lan.KeyDNS] != "192.168.1.1,9.9.9.9" || !strings.HasSuffix(p.Config["restricted.networks.access"], ",lxcui-lan") {
 		t.Fatalf("alice's project = %v", p.Config)
 	}
@@ -128,7 +129,7 @@ func TestLANEnableGrantRevokeDisable(t *testing.T) {
 		t.Fatalf("verify after grant: %v", failed(rep))
 	}
 	code, out = m.run("network", "lan", "show")
-	if code != 0 || !strings.Contains(out, "alice                192.168.1.224/28") || !strings.Contains(out, "lxcui-shim on enp1s0") {
+	if code != 0 || !strings.Contains(out, "alice                192.168.1.240/28") || !strings.Contains(out, "lxcui-shim on enp1s0") {
 		t.Fatalf("show: %d\n%s", code, out)
 	}
 	// Repair keeps the grant; it does not strip it.
@@ -156,7 +157,7 @@ func TestLANEnableGrantRevokeDisable(t *testing.T) {
 		t.Fatalf("disable with a grant: %d\n%s", code, out)
 	}
 	code, out = m.run("tenant", "lan", aliceEmail, "--revoke")
-	if code != 0 || !strings.Contains(out, "192.168.1.224/28 is free again") {
+	if code != 0 || !strings.Contains(out, "192.168.1.240/28 is free again") {
 		t.Fatalf("revoke: %d\n%s", code, out)
 	}
 	p, _ = m.d.Admin().Project(ctx, "alice")
@@ -205,5 +206,48 @@ func TestRemovingATenantFreesItsSlice(t *testing.T) {
 	c, _, err := m.e.readLAN()
 	if err != nil || len(c.Tenants) != 0 {
 		t.Fatalf("slice not freed: %+v %v", c.Tenants, err)
+	}
+}
+
+// The engine is asked first. A grant it refuses leaves lan.json as it was,
+// and a revoke it refuses keeps the slice recorded, so it is not handed out
+// again while the project still holds it.
+func TestLANRecordFollowsTheEngine(t *testing.T) {
+	m := newMachine(t)
+	onLAN(m)
+	if code, out := m.run("network", "lan", "enable", "--range", "192.168.1.208/29"); code != 0 {
+		t.Fatalf("enable: %d\n%s", code, out)
+	}
+	m.d.SetFaults(incusfake.Faults{RefuseProjectPut: true})
+	// alice's project needs a change for the grant, so the engine is asked.
+	if code, out := m.run("tenant", "lan", aliceEmail, "--grant", "--addresses", "4"); code != 1 {
+		t.Fatalf("grant the engine refused: %d\n%s", code, out)
+	}
+	if c, _, _ := m.e.readLAN(); len(c.Tenants) != 0 {
+		t.Fatalf("lan.json records a grant the engine refused: %v", c.Tenants)
+	}
+	m.d.SetFaults(incusfake.Faults{})
+	code, out := m.run("tenant", "lan", aliceEmail, "--grant", "--addresses", "4")
+	if code != 0 || !strings.Contains(out, "addresses 192.168.1.212/30") || strings.Contains(out, "shim takes") {
+		t.Fatalf("grant: %d\n%s", code, out)
+	}
+	m.d.SetFaults(incusfake.Faults{RefuseProjectPut: true})
+	if code, out := m.run("tenant", "lan", aliceEmail, "--revoke"); code != 1 {
+		t.Fatalf("revoke the engine refused: %d\n%s", code, out)
+	}
+	if c, _, _ := m.e.readLAN(); c.Tenants["alice"] != "192.168.1.212/30" {
+		t.Fatalf("lan.json dropped a slice the project still holds: %v", c.Tenants)
+	}
+	m.d.SetFaults(incusfake.Faults{})
+	if code, out := m.run("tenant", "lan", aliceEmail, "--revoke"); code != 0 {
+		t.Fatalf("revoke: %d\n%s", code, out)
+	}
+	// With the other /30 taken, the shim's /30 is the one left, and the
+	// operator is told it holds three addresses.
+	m.addTenant("bob@example.com", "bob")
+	m.run("tenant", "lan", "bob@example.com", "--grant", "--addresses", "4")
+	code, out = m.run("tenant", "lan", aliceEmail, "--grant", "--addresses", "4")
+	if code != 0 || !strings.Contains(out, "addresses 192.168.1.208/30") || !strings.Contains(out, "shim takes 192.168.1.208, so 3 of them are free") {
+		t.Fatalf("grant of the shim's slice: %d\n%s", code, out)
 	}
 }

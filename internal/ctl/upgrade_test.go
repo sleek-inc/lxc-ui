@@ -12,6 +12,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -240,13 +241,19 @@ func TestUpgradeRollsBackWhenVerifyFails(t *testing.T) {
 	m.publish("v0.1.1", map[string]*fakeRelease{"v0.1.1": rel})
 	oldApp, _ := sha256File(m.path(pathApp))
 	oldCtl, _ := sha256File(m.path(pathCtl))
-	// Something on the machine is wrong in a way the upgrade does not fix.
-	m.chains[0].Policy = "accept"
+	// The new release breaks something when it starts.
+	signal := m.e.Signal
+	m.e.Signal = func(pid int, sig syscall.Signal) error {
+		if len(m.signals) == 0 {
+			m.chains[0].Policy = "accept"
+		}
+		return signal(pid, sig)
+	}
 	code, out := m.run("upgrade")
 	if code != 1 {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	wantOut(t, out, "FAIL  nftables input policy is drop", "verification failed after the upgrade (18 passed, 1 failed)",
+	wantOut(t, out, "FAIL  nftables input policy is drop", "verification failed after the upgrade (18 passed, 1 failed; newly failing: nftables input policy is drop)",
 		"ok            rolled back to the previous release and restarted", "upgrade to v0.1.1 was rolled back")
 	if got, _ := sha256File(m.path(pathApp)); got != oldApp {
 		t.Error("the web app binary was not rolled back")
@@ -267,6 +274,23 @@ func TestUpgradeRollsBackWhenVerifyFails(t *testing.T) {
 	}
 	if !strings.Contains(m.read(pathAdminLog), `"ok":false`) {
 		t.Error("the failed upgrade is not in the admin log")
+	}
+}
+
+// A check that already failed before the upgrade does not roll it back.
+// Found on the first real install, where it did.
+func TestUpgradeKeepsAReleaseOverAnOldFailure(t *testing.T) {
+	m := newMachine(t)
+	m.publish("v0.1.1", map[string]*fakeRelease{"v0.1.1": m.nextRelease()})
+	m.chains[0].Policy = "accept"
+	code, out := m.run("upgrade")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	wantOut(t, out, "note          verify before the upgrade: 18 passed, 1 failed", "ok            verify: 18 passed, 1 failed",
+		"todo          1 check(s) failed before the upgrade and still fail: nftables input policy is drop")
+	if m.read(pathRelease) != "v0.1.1\n" {
+		t.Fatalf("release = %q, want the upgrade kept", m.read(pathRelease))
 	}
 }
 

@@ -77,7 +77,9 @@ type Env struct {
 
 	Stdout, Stderr io.Writer
 	Now            func() time.Time
-	Getenv         func(string) string
+	// Sleep waits. Nil does not wait, which is what tests want.
+	Sleep  func(time.Duration)
+	Getenv func(string) string
 	// Euid is the effective uid. Changing commands need 0.
 	Euid int
 
@@ -106,7 +108,7 @@ type Env struct {
 // NewEnv is the Env of the real machine.
 func NewEnv(version string) *Env {
 	return &Env{
-		Root: "/", Version: version, Stdout: os.Stdout, Stderr: os.Stderr, Now: time.Now, Getenv: os.Getenv, Euid: os.Geteuid(),
+		Root: "/", Version: version, Stdout: os.Stdout, Stderr: os.Stderr, Now: time.Now, Sleep: time.Sleep, Getenv: os.Getenv, Euid: os.Geteuid(),
 		HTTP: &http.Client{Timeout: 60 * time.Second}, Chains: netlinkChains, Signal: syscall.Kill,
 		IncusURL:      config.DefaultIncus,
 		ReleaseBase:   "https://github.com/" + Repo + "/releases/download",
@@ -115,6 +117,12 @@ func NewEnv(version string) *Env {
 		Arch:          runtime.GOARCH,
 		Links:         newRtnl(lan.Shim),
 		Addrs:         hostAddrs,
+	}
+}
+
+func (e *Env) sleep(d time.Duration) {
+	if e.Sleep != nil {
+		e.Sleep(d)
 	}
 }
 

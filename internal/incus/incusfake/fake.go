@@ -16,6 +16,8 @@
 package incusfake
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -52,6 +54,7 @@ type Faults struct {
 	SharedIDMap        bool // every container gets the same uid range
 	HangOperations     bool // operations never finish
 	RefuseEverything   bool // every instance creation is refused
+	RefuseProjectPut   bool // every PUT of a project config is refused
 }
 
 type snapshot struct {
@@ -282,6 +285,31 @@ func (d *Daemon) SetProjectConfig(project, key, value string) {
 	}
 }
 
+// PatchProjectRaw sends PATCH /1.0/projects/NAME on the admin socket, the
+// call lxc-ui no longer makes, so a test can show what it does.
+func (d *Daemon) PatchProjectRaw(project string, config map[string]string) error {
+	b, err := json.Marshal(map[string]any{"config": config})
+	if err != nil {
+		return err
+	}
+	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", d.Socket)
+	}}}
+	req, err := http.NewRequest(http.MethodPatch, "http://incus/1.0/projects/"+project, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("PATCH answered %s", resp.Status)
+	}
+	return nil
+}
+
 // SelfSigned makes an ECDSA P-256 certificate, PEM encoded.
 func SelfSigned(cn string, server bool) (certPEM, keyPEM []byte, err error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -424,6 +452,7 @@ func (d *Daemon) handler() http.Handler {
 	route("POST /1.0/projects", d.createProject)
 	route("GET /1.0/projects/{name}", d.getProject)
 	route("PATCH /1.0/projects/{name}", d.patchProject)
+	route("PUT /1.0/projects/{name}", d.putProject)
 	route("DELETE /1.0/projects/{name}", d.deleteProject)
 	route("GET /1.0/profiles", d.listProfiles)
 	route("GET /1.0/profiles/{name}", d.getProfile)
@@ -515,6 +544,12 @@ func (d *Daemon) createProject(w http.ResponseWriter, r *http.Request, c caller)
 	if p.Config == nil {
 		p.Config = map[string]string{}
 	}
+	// Incus turns these features on for a new project unless told otherwise.
+	for _, f := range []string{"features.images", "features.profiles", "features.storage.volumes", "features.storage.buckets"} {
+		if _, ok := p.Config[f]; !ok {
+			p.Config[f] = "true"
+		}
+	}
 	d.projects[p.Name] = newProject(p.Description, p.Config)
 	w.Header().Set("Location", "/1.0/projects/"+p.Name)
 	writeJSON(w, 201, map[string]any{"type": "sync", "status": "Success", "status_code": 200, "metadata": nil})
@@ -529,15 +564,62 @@ func (d *Daemon) getProject(w http.ResponseWriter, r *http.Request, c caller) *a
 	if d.projects[name] == nil {
 		return fail(404, "Project not found")
 	}
+	w.Header().Set("ETag", `"`+d.projectETag(name)+`"`)
 	sync200(w, d.projectJSON(name))
 	return nil
 }
 
+// projectETag hashes what Incus hashes for a project: its description and
+// config.
+func (d *Daemon) projectETag(name string) string {
+	p := d.projects[name]
+	b, _ := json.Marshal([]any{p.desc, p.cfg})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// putProject replaces a project's description and config, as Incus does,
+// and honours If-Match.
+func (d *Daemon) putProject(w http.ResponseWriter, r *http.Request, c caller) *apiError {
+	if !c.admin {
+		return errRestricted
+	}
+	name := r.PathValue("name")
+	p := d.projects[name]
+	if p == nil {
+		return fail(404, "Project not found")
+	}
+	if d.faults.RefuseProjectPut {
+		return fail(400, "Invalid config: refused by the test")
+	}
+	if m := strings.Trim(r.Header.Get("If-Match"), `"`); m != "" && m != d.projectETag(name) {
+		return fail(412, "ETag doesn't match")
+	}
+	var body struct {
+		Description string            `json:"description"`
+		Config      map[string]string `json:"config"`
+	}
+	if e := decode(r, &body); e != nil {
+		return e
+	}
+	if body.Config == nil {
+		body.Config = map[string]string{}
+	}
+	p.desc, p.cfg = body.Description, body.Config
+	sync200(w, nil)
+	return nil
+}
+
+// patchProject behaves as Incus 6.0.5 does, not as its documentation says:
+// the handler merges the old keys into a map it then discards, so the config
+// sent replaces the whole config. lxc-ui must never PATCH a project; this
+// keeps a test failing if it does.
 func (d *Daemon) patchProject(w http.ResponseWriter, r *http.Request, c caller) *apiError {
 	if !c.admin {
 		return errRestricted
 	}
-	p := d.projects[r.PathValue("name")]
+	name := r.PathValue("name")
+	p := d.projects[name]
 	if p == nil {
 		return fail(404, "Project not found")
 	}
@@ -547,12 +629,8 @@ func (d *Daemon) patchProject(w http.ResponseWriter, r *http.Request, c caller) 
 	if e := decode(r, &body); e != nil {
 		return e
 	}
-	for k, v := range body.Config {
-		if v == "" {
-			delete(p.cfg, k)
-		} else {
-			p.cfg[k] = v
-		}
+	if body.Config != nil {
+		p.cfg = body.Config
 	}
 	sync200(w, nil)
 	return nil

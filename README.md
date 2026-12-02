@@ -71,7 +71,7 @@ Tenants use the web UI. You use these, in Claude Code on the host:
 | `/lxc-verify` | Runs the 19 checks, and offers a repair when one fails. |
 | `/lxc-tenant-add EMAIL` | Previews, then creates the tenant's project, bridge, certificate and login mapping. |
 | `/lxc-tenant-remove EMAIL` | Previews what will be destroyed, then asks you to type the project's name. |
-| `/lxc-upgrade` | Checks the new release's SHA-256, replaces the binaries, verifies, and rolls back on its own if a check fails. |
+| `/lxc-upgrade` | Checks the new release's SHA-256, verifies, replaces the binaries, verifies again, and rolls back on its own if a check that passed before fails after. |
 | `lxc-ui-auditor` agent | Reviews what changed and whether anything was edited by hand. Never writes. |
 
 One step always stays with you, because no Cloudflare token stays on the machine: adding a tenant's email to the Access policy in Cloudflare Zero Trust, or removing it. `lxc-uictl` prints it as a `todo` line. A removed tenant gets 403 at once, whether or not you have done that step yet.
@@ -88,6 +88,7 @@ This is an early release. Before you install it, know that:
 - The storage pool is the `dir` driver, which has no per-instance disk quota. Limits cover instances and memory.
 - `lxc-uictl upgrade` replaces binaries and the kit. A release that changes a systemd unit, the firewall table or an install step is installed by re-running its pinned installer.
 - It runs on Debian and Ubuntu only. Debian 12 and Ubuntu 22.04 take Incus from the Zabbly repository, a path that has not been run end to end.
+- Ubuntu 26.04 is not a supported host yet. On the one 26.04 host it has run on, containers from the default image, `debian/13`, never finished booting: AppArmor denied a signal that the image's systemd 257 sends.
 - LAN networking is IPv4 only, and the host can reach only those LAN containers whose address is in the range.
 
 ## Learn more

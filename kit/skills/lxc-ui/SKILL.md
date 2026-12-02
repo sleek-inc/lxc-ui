@@ -88,7 +88,7 @@ Also:
 - `status` prints one line each for engine, app, tunnel, tenants and the last verification.
 - `verify` prints every check as `ok` or `FAIL name: detail`, then a tally per group (edge 4, identity 3, privilege 4, tenancy 5, supply chain 3) and a total out of 19. It exits non-zero if any check fails. Show every line, never a summary alone.
 - `tenant add` and `tenant remove` print `ok`, `would …` (dry run) and `todo` lines. A `todo` line is an action for the operator.
-- A failed verification after an upgrade is rolled back by `lxc-uictl` itself. Report that it happened and what failed.
+- A check that passed before an upgrade and fails after it is rolled back by `lxc-uictl` itself. Report that it happened and what failed. A check that already failed before is not held against the release: the upgrade is kept and the check is listed as a `todo`.
 
 ## What verify cannot tell you
 

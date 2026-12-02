@@ -52,24 +52,34 @@ func TestParseRoundTrip(t *testing.T) {
 }
 
 func TestAllocate(t *testing.T) {
-	c := good()
+	c := good() // range 192.168.1.224/27; the shim takes .224
 	p, err := c.Allocate(16)
-	if err != nil || p.String() != "192.168.1.224/28" {
-		t.Fatalf("first slice = %v, %v", p, err)
+	if err != nil || p.String() != "192.168.1.240/28" {
+		t.Fatalf("first slice = %v, %v; want the /28 without the shim", p, err)
 	}
 	c.Tenants["alice"] = p.String()
 	p, err = c.Allocate(8)
-	if err != nil || p.String() != "192.168.1.240/29" {
+	if err != nil || p.String() != "192.168.1.232/29" {
 		t.Fatalf("second slice = %v, %v", p, err)
 	}
 	c.Tenants["bob"] = p.String()
 	p, err = c.Allocate(8)
-	if err != nil || p.String() != "192.168.1.248/29" {
-		t.Fatalf("third slice = %v, %v", p, err)
+	if err != nil || p.String() != "192.168.1.224/29" {
+		t.Fatalf("third slice = %v, %v; want the shim's slice once nothing else is free", p, err)
+	}
+	if c.Usable(p) != 7 || c.Usable(netip.MustParsePrefix("192.168.1.232/29")) != 8 {
+		t.Fatalf("Usable = %d, %d; want 7 and 8", c.Usable(p), c.Usable(netip.MustParsePrefix("192.168.1.232/29")))
 	}
 	c.Tenants["carol"] = p.String()
 	if _, err := c.Allocate(4); err == nil {
 		t.Fatal("a full range handed out another slice")
+	}
+	// Found on a test host: a /29 range, four addresses asked for. The first
+	// /30 holds the shim and left three for containers.
+	c = good()
+	c.Range = "192.168.1.208/29"
+	if p, err := c.Allocate(4); err != nil || p.String() != "192.168.1.212/30" || c.Usable(p) != 4 {
+		t.Fatalf("slice = %v, %v; want 192.168.1.212/30 with 4 usable", p, err)
 	}
 	for _, n := range []int{0, 3, 12, 64} {
 		if _, err := good().Allocate(n); err == nil {

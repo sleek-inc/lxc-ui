@@ -471,10 +471,6 @@ func (e *Env) lanDisable(ctx context.Context, args []string) error {
 // ensureProjects re-applies the tenant policy, LAN keys included, to the
 // given projects.
 func (e *Env) ensureProjects(ctx context.Context, projects map[string]string) error {
-	st, err := e.store()
-	if err != nil {
-		return err
-	}
 	ps := make([]string, 0, len(projects))
 	for p := range projects {
 		ps = append(ps, p)
@@ -486,11 +482,24 @@ func (e *Env) ensureProjects(ctx context.Context, projects map[string]string) er
 		if err != nil {
 			return err
 		}
-		if _, err := tenancy.Ensure(ctx, e.Admin(), st, tenancy.Spec{Project: p, LAN: keys}, false); err != nil {
-			errs = append(errs, fmt.Errorf("project %s: %w", p, err))
+		if err := e.ensureProject(ctx, p, keys); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// ensureProject applies the tenant policy to one project with the LAN keys
+// given, whatever lan.json says.
+func (e *Env) ensureProject(ctx context.Context, project string, keys map[string]string) error {
+	st, err := e.store()
+	if err != nil {
+		return err
+	}
+	if _, err := tenancy.Ensure(ctx, e.Admin(), st, tenancy.Spec{Project: project, LAN: keys}, false); err != nil {
+		return fmt.Errorf("project %s: %w", project, err)
+	}
+	return nil
 }
 
 // tenantLAN grants or revokes one tenant's LAN access.
@@ -543,12 +552,26 @@ func (e *Env) tenantLAN(ctx context.Context, args []string) error {
 			return nil
 		}
 		c.Tenants[project] = slice
-		err := e.writeLAN(c)
-		if err == nil {
-			err = e.ensureProjects(ctx, map[string]string{project: slice})
+		if err := c.Validate(); err != nil {
+			return err
+		}
+		// The engine first, the record second: lan.json must never hold a
+		// grant the engine refused.
+		err := e.ensureProject(ctx, project, c.ProjectKeys(slice))
+		if err == nil && !had {
+			if err = e.writeLAN(c); err != nil {
+				// Unrecorded, the slice could be handed out twice. Take
+				// the keys back off the project.
+				if rerr := e.ensureProject(ctx, project, nil); rerr != nil {
+					err = errors.Join(err, fmt.Errorf("and the project still holds %s, which %s does not record: %w. Run: lxc-uictl repair", slice, pathLAN, rerr))
+				}
+			}
 		}
 		if err == nil {
 			e.step("ok", fmt.Sprintf("project %s may attach containers to %s, addresses %s", project, lan.Network, slice))
+			if q, _ := netip.ParsePrefix(slice); q.Contains(c.ShimAddress()) {
+				e.printf("              The host's shim takes %s, so %d of them are free for containers.\n", c.ShimAddress(), c.Usable(q))
+			}
 			e.printf("              Its containers are on the LAN itself: they can reach every device there,\n")
 			e.printf("              and the host's tenant firewall and address filters do not apply to them.\n")
 		}
@@ -579,10 +602,12 @@ func (e *Env) tenantLAN(ctx context.Context, args []string) error {
 		e.step("would revoke", fmt.Sprintf("project %s: %s on %s", project, slice, lan.Network))
 		return nil
 	}
-	delete(c.Tenants, project)
-	err = e.writeLAN(c)
+	// The engine first: until it has taken the keys away, the record keeps
+	// the slice, so it cannot be handed to another tenant.
+	err = e.ensureProject(ctx, project, nil)
 	if err == nil {
-		err = e.ensureProjects(ctx, map[string]string{project: ""})
+		delete(c.Tenants, project)
+		err = e.writeLAN(c)
 	}
 	if err == nil {
 		e.step("ok", fmt.Sprintf("project %s can no longer reach %s; %s is free again", project, lan.Network, slice))
