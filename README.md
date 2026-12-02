@@ -78,9 +78,9 @@ One step always stays with you, because no Cloudflare token stays on the machine
 
 Each command runs `sudo lxc-uictl` underneath; [docs/operating.md](docs/operating.md) lists the exact calls. To put containers on your LAN, see [docs/networking.md](docs/networking.md).
 
-## Not in v0.2
+## Current limits
 
-v0.2 is an early release. Before you install it, know that:
+This is an early release. Before you install it, know that:
 
 - It has not yet been installed against a real Cloudflare account. The tunnel, the Access application and a login through Access are tested against stand-ins only; see [docs/development.md](docs/development.md).
 - There is no in-browser console. Use `incus exec` on the host.
