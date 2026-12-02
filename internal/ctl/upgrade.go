@@ -235,6 +235,18 @@ func (e *Env) apply(ctx context.Context, rel *release) error {
 	if err != nil {
 		return fmt.Errorf("%w. Nothing was changed", err)
 	}
+	// What already fails is not the new release's doing, and must not roll
+	// it back. Only a check that passes now and fails after the upgrade does.
+	before := e.Verify(ctx)
+	failingBefore := map[string]bool{}
+	for _, r := range before.Results {
+		if !r.OK {
+			failingBefore[r.Name] = true
+		}
+	}
+	if passed, failed := before.Counts(); failed > 0 {
+		e.step("note", fmt.Sprintf("verify before the upgrade: %d passed, %d failed; those %d are not held against %s", passed, failed, failed, rel.tag))
+	}
 	type target struct {
 		path string
 		data []byte
@@ -257,7 +269,7 @@ func (e *Env) apply(ctx context.Context, rel *release) error {
 		uid     int
 		gid     int
 	}
-	before := map[string]saved{}
+	saves := map[string]saved{}
 	for _, t := range targets {
 		s := saved{mode: t.mode, uid: -1, gid: -1}
 		if fi, err := os.Stat(e.P(t.path)); err == nil {
@@ -269,11 +281,11 @@ func (e *Env) apply(ctx context.Context, rel *release) error {
 				s.uid, s.gid, _ = owner(fi)
 			}
 		}
-		before[t.path] = s
+		saves[t.path] = s
 	}
 	restore := func() error {
 		var errs []error
-		for path, s := range before {
+		for path, s := range saves {
 			if !s.existed {
 				os.Remove(e.P(path))
 				continue
@@ -285,14 +297,14 @@ func (e *Env) apply(ctx context.Context, rel *release) error {
 		return errors.Join(errs...)
 	}
 	for _, keep := range []string{pathApp, pathCtl} {
-		if s := before[keep]; s.existed {
+		if s := saves[keep]; s.existed {
 			if err := writeFile(e.P(keep+".prev"), s.data, s.mode, s.uid, s.gid); err != nil {
 				return fmt.Errorf("%w. Nothing was changed", err)
 			}
 		}
 	}
 	for _, t := range targets {
-		s := before[t.path]
+		s := saves[t.path]
 		if err := writeFile(e.P(t.path), t.data, t.mode, s.uid, s.gid); err != nil {
 			rerr := restore()
 			return errors.Join(fmt.Errorf("could not write %s: %w. The previous files were put back", t.path, err), rerr)
@@ -319,10 +331,25 @@ func (e *Env) apply(ctx context.Context, rel *release) error {
 
 	rep := e.Verify(ctx)
 	e.saveReport(rep)
-	if passed, failed := rep.Counts(); failed > 0 {
-		rep.Print(e)
-		return rollback(fmt.Sprintf("verification failed after the upgrade (%d passed, %d failed)", passed, failed))
+	var broke, still []string
+	for _, r := range rep.Results {
+		switch {
+		case r.OK:
+		case failingBefore[r.Name]:
+			still = append(still, r.Name)
+		default:
+			broke = append(broke, r.Name)
+		}
 	}
-	e.step("ok", fmt.Sprintf("verify: %d passed, 0 failed", len(rep.Results)))
+	passed, failed := rep.Counts()
+	if len(broke) > 0 {
+		rep.Print(e)
+		return rollback(fmt.Sprintf("verification failed after the upgrade (%d passed, %d failed; newly failing: %s)", passed, failed, strings.Join(broke, "; ")))
+	}
+	e.step("ok", fmt.Sprintf("verify: %d passed, %d failed", passed, failed))
+	if len(still) > 0 {
+		rep.Print(e)
+		e.step("todo", fmt.Sprintf("%d check(s) failed before the upgrade and still fail: %s. Fix them, then run: sudo lxc-uictl verify", len(still), strings.Join(still, "; ")))
+	}
 	return nil
 }
