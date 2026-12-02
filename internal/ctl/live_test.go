@@ -141,8 +141,8 @@ func TestLiveIncus(t *testing.T) {
 			return err
 		}},
 		{"create a project", func() error { return a.CreateProject(ctx, incus.Project{Name: "live-mine"}) }},
-		{"unrestrict own project", func() error { return a.PatchProject(ctx, alice, map[string]string{"restricted": "false"}) }},
-		{"raise own limits", func() error { return a.PatchProject(ctx, alice, map[string]string{"limits.containers": "999"}) }},
+		{"unrestrict own project", func() error { return a.UpdateProjectConfig(ctx, alice, map[string]string{"restricted": "false"}) }},
+		{"raise own limits", func() error { return a.UpdateProjectConfig(ctx, alice, map[string]string{"limits.containers": "999"}) }},
 		{"delete bob's project", func() error { return a.DeleteProject(ctx, bob) }},
 		{"add a certificate", func() error {
 			return a.AddCertificate(ctx, incus.Certificate{Name: "x", Type: "client", Certificate: "AAAA"})

@@ -25,7 +25,7 @@ func (w *world) grantLAN(project, slice string) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if err := admin.PatchProject(context.Background(), project, tenancy.Policy(pr.Config["restricted.networks.access"], c.ProjectKeys(slice))); err != nil {
+	if err := admin.UpdateProjectConfig(context.Background(), project, tenancy.Policy(pr.Config["restricted.networks.access"], c.ProjectKeys(slice))); err != nil {
 		w.t.Fatal(err)
 	}
 }

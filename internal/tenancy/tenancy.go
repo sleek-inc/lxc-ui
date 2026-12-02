@@ -146,6 +146,15 @@ func Policy(network string, lanKeys map[string]string) map[string]string {
 		// Snapshots are part of the console; backups (exports) are not.
 		"restricted.snapshots": "allow",
 		"restricted.backups":   "block",
+		// A project's own images, profiles, volumes and buckets. Incus turns
+		// these on for a new project; without features.profiles the project
+		// has no default profile of its own and its instances take the
+		// default project's, which has no isolated uid map and puts eth0 on
+		// the engine's shared bridge.
+		"features.images":          "true",
+		"features.profiles":        "true",
+		"features.storage.volumes": "true",
+		"features.storage.buckets": "true",
 	}
 	for _, k := range lan.AllKeys {
 		p[k] = lanKeys[k]
@@ -189,13 +198,27 @@ func CheckPolicy(p incus.Project, lanKeys map[string]string) []string {
 			bad = append(bad, fmt.Sprintf("%s=%q, want %q", k, got, want[k]))
 		}
 	}
-	for _, k := range []string{"restricted.devices.disk.paths", "restricted.idmap.uid", "restricted.idmap.gid"} {
+	for _, k := range widening {
 		if v := p.Config[k]; v != "" {
 			bad = append(bad, fmt.Sprintf("%s=%q, want it unset", k, v))
 		}
 	}
+	for _, k := range limitKeys {
+		if p.Config[k] == "" {
+			bad = append(bad, fmt.Sprintf("%s is unset, want a limit", k))
+		}
+	}
 	return bad
 }
+
+// widening lists the keys that widen what a tenant may do. They are cleared,
+// never kept.
+var widening = []string{"restricted.devices.disk.paths", "restricted.idmap.uid", "restricted.idmap.gid"}
+
+// limitKeys must carry a value on every tenant project. Their values are the
+// operator's, set by tenant add, so an existing value is never changed; a
+// missing one is put back from the Spec.
+var limitKeys = []string{"limits.containers", "limits.memory"}
 
 func profile(spec Spec, network string) incus.Profile {
 	return incus.Profile{
@@ -357,16 +380,35 @@ func Ensure(ctx context.Context, api *incus.API, st Store, spec Spec, dryRun boo
 				drift[k] = v
 			}
 		}
-		// Keys that widen what a tenant may do are cleared, never kept.
-		for _, k := range []string{"restricted.devices.disk.paths", "restricted.idmap.uid", "restricted.idmap.gid"} {
+		for _, k := range widening {
 			if existing.Config[k] != "" {
 				drift[k] = ""
 			}
 		}
+		limits := map[string]string{"limits.containers": strconv.Itoa(spec.Containers), "limits.memory": spec.Memory}
+		for _, k := range limitKeys {
+			if existing.Config[k] == "" {
+				drift[k] = limits[k]
+			}
+		}
 		if len(drift) > 0 {
 			if !dryRun {
-				if err := api.PatchProject(ctx, spec.Project, drift); err != nil {
+				if err := api.UpdateProjectConfig(ctx, spec.Project, drift); err != nil {
 					return steps, fmt.Errorf("project %s: %w", spec.Project, err)
+				}
+				// Read it back: a daemon that answers success but keeps
+				// something else must not pass for a restored policy.
+				got, err := api.Project(ctx, spec.Project)
+				if err != nil {
+					return steps, fmt.Errorf("project %s: %w", spec.Project, err)
+				}
+				for k, v := range drift {
+					if got.Config[k] != v {
+						return steps, fmt.Errorf("project %s: the engine accepted %s=%q but now holds %q; the project may not be confined, run lxc-uictl verify", spec.Project, k, v, got.Config[k])
+					}
+				}
+				if bad := CheckPolicy(got, spec.LAN); len(bad) > 0 {
+					return steps, fmt.Errorf("project %s falls short of the policy after the change: %s", spec.Project, strings.Join(bad, "; "))
 				}
 			}
 			keys := make([]string, 0, len(drift))

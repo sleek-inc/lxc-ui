@@ -28,9 +28,43 @@ func (a *API) CreateProject(ctx context.Context, p Project) error {
 	return a.call(ctx, http.MethodPost, "/1.0/projects", nil, p, nil)
 }
 
-// PatchProject merges config keys into a project.
-func (a *API) PatchProject(ctx context.Context, name string, config map[string]string) error {
-	return a.call(ctx, http.MethodPatch, "/1.0/projects/"+url.PathEscape(name), nil, map[string]any{"config": config}, nil)
+// UpdateProjectConfig sets the given config keys of a project and keeps every
+// other key as it is. An empty value removes the key.
+//
+// It reads the project, merges the changes into its config, and writes the
+// whole config back with PUT, guarded by the ETag of what it read: a change
+// made in between makes the daemon answer 412, and the merge is redone. PATCH
+// is never used here. Incus 6.0.5's PATCH handler for projects
+// (cmd/incusd/api_project.go, projectPatch) merges the old keys into a map it
+// then discards, so a PATCH of one key replaces the whole config, dropping
+// restricted=true and the limits with it. Observed on Ubuntu 26.04's Incus
+// 6.0.5.
+func (a *API) UpdateProjectConfig(ctx context.Context, name string, changes map[string]string) error {
+	path := "/1.0/projects/" + url.PathEscape(name)
+	for attempt := 0; ; attempt++ {
+		var p Project
+		etag, err := a.callETag(ctx, http.MethodGet, path, nil, nil, &p, "")
+		if err != nil {
+			return err
+		}
+		cfg := make(map[string]string, len(p.Config)+len(changes))
+		for k, v := range p.Config {
+			cfg[k] = v
+		}
+		for k, v := range changes {
+			if v == "" {
+				delete(cfg, k)
+			} else {
+				cfg[k] = v
+			}
+		}
+		body := map[string]any{"description": p.Description, "config": cfg}
+		_, err = a.callETag(ctx, http.MethodPut, path, nil, body, nil, etag)
+		if code(err) == http.StatusPreconditionFailed && etag != "" && attempt < 4 {
+			continue
+		}
+		return err
+	}
 }
 
 func (a *API) DeleteProject(ctx context.Context, name string) error {
