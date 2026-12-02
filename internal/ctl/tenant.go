@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -153,8 +154,12 @@ func (e *Env) tenantAdd(ctx context.Context, args []string) error {
 		e.printf("\nNothing was changed. To apply: lxc-uictl tenant add %s%s\n", email, flagIf(explicit, " --project "+*project))
 		return nil
 	}
-	e.accessTodo("allow", email)
-	e.printf("              Until then Cloudflare turns %s away at its login page.\n", email)
+	if b, err := os.ReadFile(e.P(pathAccessSeed)); err == nil && strings.TrimSpace(string(b)) == email {
+		e.step("ok", email+" is in the Access policy: the installer put it there")
+	} else {
+		e.accessTodo("allow", email)
+		e.printf("              Until then Cloudflare turns %s away at its login page.\n", email)
+	}
 	return e.logged("tenant add "+email+" project="+*project, nil)
 }
 
