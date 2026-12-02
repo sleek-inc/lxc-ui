@@ -328,6 +328,10 @@ func (v *verifier) edgeAccess() (bool, string) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	req, _ := http.NewRequestWithContext(v.ctx, http.MethodGet, "https://"+v.cfg.Hostname+"/", nil)
 	resp, err := client.Do(req)
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+		return bad("%s does not resolve from this machine. If its DNS record was created in the last half hour, a resolver on this network may have looked it up too early and remembers the miss for up to 30 minutes; run sudo lxc-uictl verify again later", v.cfg.Hostname)
+	}
 	if err != nil {
 		return bad("cannot reach https://%s/: %v", v.cfg.Hostname, err)
 	}
