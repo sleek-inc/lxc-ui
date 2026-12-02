@@ -12,8 +12,8 @@
 #   1 Preflight        checks only; stops before changing anything
 #   2 Packages         Incus, cloudflared, nftables, from signed repositories
 #   3 Engine           Incus initialised from a fixed preseed, API on loopback
-#   4 App              users, verified binaries, systemd units, the unix socket
-#   5 Edge             firewall; then tunnel, Access application, DNS record
+#   4 App              users, verified binaries, systemd units
+#   5 Edge             firewall; then tunnel, Access application, DNS record; then the unix socket
 #   6 Claude Code kit  skill, commands and auditor agent into ~/.claude
 #   7 Verify           lxc-uictl verify; any failed check fails the install
 #
@@ -557,8 +557,6 @@ phase_app() {
 
 	uictl setup pin
 	uictl setup map
-	systemctl enable --now lxc-ui.socket >/dev/null
-	ok "lxc-ui.socket listening on /run/lxc-ui/http.sock (0660 lxcui:cloudflared); no TCP port"
 }
 
 # ---- 5 Edge ---------------------------------------------------------------
@@ -653,6 +651,12 @@ phase_edge() {
 	fi
 	own root:lxcui "${ROOT}/etc/lxc-ui/config.json"
 	chmod 0640 "${ROOT}/etc/lxc-ui/config.json"
+
+	# The socket only now: a connection to it starts the web app, which
+	# cannot run without config.json, and systemd stops restarting a service
+	# that fails too often in a row.
+	systemctl enable --now lxc-ui.socket >/dev/null
+	ok "lxc-ui.socket listening on /run/lxc-ui/http.sock (0660 lxcui:cloudflared); no TCP port"
 
 	systemctl enable cloudflared-lxc-ui.service >/dev/null
 	if ((APP_CHANGED)); then

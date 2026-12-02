@@ -451,6 +451,7 @@ test_full_run() {
 	check "the pristine kit is kept" cmp -s kit/skills/lxc-ui/SKILL.md "${root}/usr/local/share/lxc-ui/kit/skills/lxc-ui/SKILL.md"
 	check "config directory belongs to root, readable by lxcui" has "${log}" "chown root:lxcui ${root}/etc/lxc-ui"
 	check "the socket is enabled" has "${log}" "systemctl enable --now lxc-ui.socket"
+	check "only after the edge step wrote config.json" is "$(awk '/edge apply/ {e=NR} /enable --now lxc-ui.socket/ {s=NR} END {print (e && s > e) ? "after" : "before"}' "${log}")" after
 	check "the engine certificate is pinned" has "${log}" "lxc-uictl setup pin"
 	# Edge
 	check "the firewall was syntax-checked before use" has "${log}" "nft -c -f"
