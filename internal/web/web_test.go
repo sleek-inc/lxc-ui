@@ -697,6 +697,15 @@ func TestVolumesIsAnEmptyState(t *testing.T) {
 	}
 }
 
+// Every page offers a way out of the Access session, the only session there
+// is. Found missing on the first real install.
+func TestEveryPageCanSignOut(t *testing.T) {
+	w := newWorld(t)
+	for _, path := range []string{"/p/alice/instances", "/p/alice/volumes", "/p/alice/limits", "/p/alice/activity"} {
+		has(t, w.get(alice, path), `<a href="/cdn-cgi/access/logout">Sign out</a>`)
+	}
+}
+
 func TestFilterIsInTheAddress(t *testing.T) {
 	w := newWorld(t)
 	w.launch(alice, "alice", "web-01", 512<<20)

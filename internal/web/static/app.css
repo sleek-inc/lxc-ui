@@ -7,7 +7,11 @@
 [hidden]{display:none!important}
 .lx-topbar{overflow-x:auto}
 .lx-topbar-end{white-space:nowrap}
-@media (max-width:640px){.lx-topbar-end{display:none}}
+@media (max-width:640px){.lx-filter-hint,.lx-who{display:none}}
+/* Sign out goes to Cloudflare Access's own logout path on this hostname,
+   which ends the Access session; the console keeps no session of its own. */
+.lx .lx-topbar-end a{color:var(--ink-muted)}
+.lx .lx-topbar-end a:hover{color:var(--ink)}
 .lx-page>*{min-width:0}
 .lx-scope-name{align-self:center;font:500 13px/20px var(--font-mono);color:var(--ink)}
 .lx-form{display:grid;gap:var(--space-4);max-width:30rem}

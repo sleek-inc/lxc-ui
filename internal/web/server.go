@@ -42,7 +42,8 @@ const (
 	csp = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; " +
 		"form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 	forbiddenBody = "403 Forbidden\n\nThis console did not accept your sign-in. " +
-		"If you expected access, ask the operator of this machine to add your email as a tenant.\n"
+		"If you expected access, ask the operator of this machine to add your email as a tenant.\n" +
+		"To sign in with another email, sign out at /cdn-cgi/access/logout on this hostname.\n"
 )
 
 // Config is everything the console needs. All fields but Now and Log are

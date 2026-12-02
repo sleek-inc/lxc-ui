@@ -16,7 +16,7 @@
   <nav class="lx-nav" aria-label="Resources">
     {{- range .Nav}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>{{end -}}
   </nav>
-  <div class="lx-topbar-end">{{if .HasFilter}}<span class="lx-kbd">/</span> filter {{end}}<span>{{.Email}}</span></div>
+  <div class="lx-topbar-end">{{if .HasFilter}}<span class="lx-filter-hint"><span class="lx-kbd">/</span> filter</span>{{end}}<span class="lx-who">{{.Email}}</span><a href="/cdn-cgi/access/logout">Sign out</a></div>
 </header>
 <main class="lx-page">
   <ol class="lx-crumbs">
