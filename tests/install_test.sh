@@ -162,11 +162,22 @@ S
 	shim getent <<'S'
 #!/usr/bin/env bash
 grep -qx "$2" "${LXCUI_SB}/state/users" || exit 2
-echo "$2:x:1000:1000::/home/$2:/bin/bash"
+if [[ -e "${LXCUI_SB}/state/login-$2" ]]; then
+	echo "$2:x:1001:1001::/home/$2:/bin/bash"
+	exit 0
+fi
+case "$2" in
+lxcui | cloudflared) echo "$2:x:998:998::/nonexistent:/usr/sbin/nologin" ;;
+*) echo "$2:x:1000:1000::/home/$2:/bin/bash" ;;
+esac
 S
 	shim id <<'S'
 #!/usr/bin/env bash
-case "$1" in -u) echo 0 ;; -gn) echo "$2" ;; esac
+case "$1" in
+-u) echo 0 ;;
+-gn) echo "$2" ;;
+-nG) if [[ -e "${LXCUI_SB}/state/login-$2" ]]; then echo "$2 sudo"; else echo "$2"; fi ;;
+esac
 S
 	shim ss <<'S'
 #!/usr/bin/env bash
@@ -633,6 +644,34 @@ test_failures() {
 	check "and says which file" has "${SB}/out.log" "could not install /usr/local/bin/lxc-ui"
 	check "and does not carry on to enable the socket" is "$(calls "enable --now lxc-ui.socket")" 0
 	chmod 755 "${SB}/root/usr/local"
+	rm -rf "${SB}"
+
+	# A login user already called lxcui is not taken over as the service
+	# account. Found on the first real install, whose login user was lxcui.
+	sandbox
+	export LXCUI_HOSTNAME="lxc.example.com" LXCUI_ADMIN_EMAIL="admin@example.com" CLOUDFLARE_API_TOKEN="${TOKEN}"
+	echo lxcui >>"${SB}/state/users" && touch "${SB}/state/login-lxcui"
+	install_run
+	check "an existing login user lxcui exits non-zero" is "$?" 1
+	check "and says what is wrong with it" has "${SB}/out.log" "a user named lxcui already exists and is not a locked system account (uid 1001, shell /bin/bash, groups: lxcui sudo)"
+	check "and installs no binary" test ! -e "${SB}/root/usr/local/bin/lxc-ui"
+	check "and creates no user" is "$(calls useradd)" 0
+	rm -rf "${SB}"
+
+	# A system account the installer made itself is reused on a re-run.
+	sandbox
+	export LXCUI_HOSTNAME="lxc.example.com" LXCUI_ADMIN_EMAIL="admin@example.com" CLOUDFLARE_API_TOKEN="${TOKEN}"
+	printf 'lxcui\ncloudflared\n' >>"${SB}/state/users"
+	install_run
+	check "existing locked system accounts are reused" is "$?" 0
+	check "and not recreated" is "$(calls useradd)" 0
+	rm -rf "${SB}"
+
+	sandbox
+	(
+		load
+		check "a stalled download is given up, not waited out" is "$(declare -f fetch | grep -c -- '--speed-limit 1024 --speed-time 30')" 1
+	)
 	rm -rf "${SB}"
 
 	sandbox

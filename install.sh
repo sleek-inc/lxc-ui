@@ -195,9 +195,11 @@ YAML
 }
 
 # fetch URL DEST: download over HTTPS only, following no redirect to http.
+# A transfer that stalls below 1 KiB/s for 30 s is given up, and retried,
+# instead of hanging until --max-time.
 fetch() {
 	curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
-		--retry 3 --max-time 300 --output "$2" "$1"
+		--retry 3 --connect-timeout 20 --speed-limit 1024 --speed-time 30 --max-time 300 --output "$2" "$1"
 }
 
 # install_if_changed SRC DEST MODE: copy a file unless it is already there.
@@ -462,9 +464,24 @@ phase_engine() {
 
 # ---- 4 App ----------------------------------------------------------------
 
+# ensure_user NAME: the locked system account a service runs as. An
+# account of that name that already exists is used only if it is one: a
+# system uid, no login shell, no group but its own. A login user who happens
+# to be called lxcui would otherwise end up running the web app with sudo.
 ensure_user() {
-	local user="$1"
-	if getent passwd "${user}" >/dev/null; then
+	local user="$1" entry uid shell groups uid_min
+	if entry="$(getent passwd "${user}")"; then
+		IFS=: read -r _ _ uid _ _ _ shell <<<"${entry}"
+		groups="$(id -nG "${user}" 2>/dev/null || true)"
+		uid_min=""
+		if [[ -r "${ROOT}/etc/login.defs" ]]; then
+			uid_min="$(sed -n 's/^[[:space:]]*UID_MIN[[:space:]]\{1,\}\([0-9]\{1,\}\).*/\1/p' "${ROOT}/etc/login.defs" | tail -n 1)"
+		fi
+		uid_min="${uid_min:-1000}"
+		if [[ ! "${uid}" =~ ^[0-9]+$ ]] || ((uid == 0 || uid >= uid_min)) ||
+			[[ "${shell}" != */nologin && "${shell}" != */false ]] || [[ "${groups}" != "${user}" ]]; then
+			die "a user named ${user} already exists and is not a locked system account (uid ${uid}, shell ${shell}, groups: ${groups:-none}). lxc-ui runs a service as ${user} and will not reuse a login account. Remove or rename that user, then run the installer again."
+		fi
 		ok "user ${user}"
 	else
 		# A system account with its own group and nothing else: no home,
