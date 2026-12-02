@@ -54,6 +54,7 @@ type Faults struct {
 	SharedIDMap        bool // every container gets the same uid range
 	HangOperations     bool // operations never finish
 	RefuseEverything   bool // every instance creation is refused
+	RefuseProjectPut   bool // every PUT of a project config is refused
 }
 
 type snapshot struct {
@@ -587,6 +588,9 @@ func (d *Daemon) putProject(w http.ResponseWriter, r *http.Request, c caller) *a
 	p := d.projects[name]
 	if p == nil {
 		return fail(404, "Project not found")
+	}
+	if d.faults.RefuseProjectPut {
+		return fail(400, "Invalid config: refused by the test")
 	}
 	if m := strings.Trim(r.Header.Get("If-Match"), `"`); m != "" && m != d.projectETag(name) {
 		return fail(412, "ETag doesn't match")
