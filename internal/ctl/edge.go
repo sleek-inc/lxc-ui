@@ -175,18 +175,26 @@ func (e *Env) edgeApply(ctx context.Context, args []string) error {
 	e.step("ok", fmt.Sprintf("token active; zone %s; team %s", zone.Name, org.AuthDomain))
 
 	// 1. The tunnel. Its secret is made here and stays on this machine.
-	tunnelName := "lxc-ui-" + *hostname
+	// The tunnel is named lxc-ui-HOSTNAME, unless the hostname already
+	// starts with lxc-ui. Installs before v0.2.1 always prefixed it, so a
+	// tunnel under that older name is still found and kept.
+	tunnelName, legacyName := tunnelNames(*hostname)
 	var tunnels []struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := c.call(http.MethodGet, acct+"/cfd_tunnel", url.Values{"name": {tunnelName}, "is_deleted": {"false"}}, nil, &tunnels); err != nil {
-		return err
-	}
 	tunnelID := ""
-	for _, t := range tunnels {
-		if t.Name == tunnelName {
-			tunnelID = t.ID
+	for _, name := range []string{legacyName, tunnelName} {
+		if name == "" || tunnelID != "" {
+			continue
+		}
+		if err := c.call(http.MethodGet, acct+"/cfd_tunnel", url.Values{"name": {name}, "is_deleted": {"false"}}, nil, &tunnels); err != nil {
+			return err
+		}
+		for _, t := range tunnels {
+			if t.Name == name {
+				tunnelID, tunnelName = t.ID, name
+			}
 		}
 	}
 	tunnelUID, tunnelGID := -1, -1
@@ -253,6 +261,9 @@ func (e *Env) edgeApply(ctx context.Context, args []string) error {
 			return err
 		}
 		policyID = created.ID
+		if err := writeFile(e.P(pathAccessSeed), []byte(email+"\n"), 0o600, -1, -1); err != nil {
+			return err
+		}
 		e.step("ok", fmt.Sprintf("Access policy %q created, allowing %s", policyName, email))
 	} else {
 		// An existing policy is the operator's list of people. It is not
@@ -366,6 +377,15 @@ ingress:
 	}
 	e.step("todo", "revoke the Cloudflare API token now. It was used once and is stored nowhere on this machine")
 	return nil
+}
+
+// tunnelNames is the tunnel's name for a hostname, and the name an install
+// before v0.2.1 gave it when that differs.
+func tunnelNames(hostname string) (name, legacy string) {
+	if strings.HasPrefix(hostname, "lxc-ui-") || strings.HasPrefix(hostname, "lxc-ui.") {
+		return hostname, "lxc-ui-" + hostname
+	}
+	return "lxc-ui-" + hostname, ""
 }
 
 // dnsSettle is how long edge apply waits after creating the DNS record.

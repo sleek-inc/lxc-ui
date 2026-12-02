@@ -280,6 +280,45 @@ func TestEdgeApplyAcceptsAnAccountToken(t *testing.T) {
 	}
 }
 
+// The admin email edge apply allowed is not handed back to the operator as
+// a todo when that person is added as a tenant. Found on the first real
+// install.
+func TestTenantAddKnowsTheInstallerAllowedTheAdmin(t *testing.T) {
+	m, _ := newEdge(t)
+	if code, out := m.run("edge", "apply", "--hostname", testHost, "--email", "Admin@Example.com"); code != 0 {
+		t.Fatalf("edge apply: %d\n%s", code, out)
+	}
+	code, out := m.run("tenant", "add", "admin@example.com")
+	if code != 0 || strings.Contains(out, "todo") || !strings.Contains(out, "admin@example.com is in the Access policy: the installer put it there") {
+		t.Fatalf("tenant add of the admin: %d\n%s", code, out)
+	}
+	code, out = m.run("tenant", "add", "bob@example.com")
+	if code != 0 || !strings.Contains(out, "todo          allow bob@example.com in the Access policy") {
+		t.Fatalf("tenant add of someone else: %d\n%s", code, out)
+	}
+}
+
+// A hostname that starts with lxc-ui gets no second prefix; a tunnel an
+// older install named the old way is found and kept.
+func TestTunnelNameIsNotDoubled(t *testing.T) {
+	for host, want := range map[string][2]string{
+		"lxc.example.com":         {"lxc-ui-lxc.example.com", ""},
+		"lxc-ui-test.example.com": {"lxc-ui-test.example.com", "lxc-ui-lxc-ui-test.example.com"},
+		"lxc-ui.example.com":      {"lxc-ui.example.com", "lxc-ui-lxc-ui.example.com"},
+	} {
+		if n, l := tunnelNames(host); n != want[0] || l != want[1] {
+			t.Errorf("tunnelNames(%s) = %q, %q; want %q, %q", host, n, l, want[0], want[1])
+		}
+	}
+	m, f := newEdge(t)
+	m.write(pathTunnelDir+"/"+cfTunnel+".json", "{}\n", 0o400)
+	f.tunnels = []map[string]string{{"id": cfTunnel, "name": "lxc-ui-lxc-ui-test.example.com"}}
+	code, out := m.run("edge", "apply", "--hostname", "lxc-ui-test.example.com", "--email", "admin@example.com")
+	if code != 0 || !strings.Contains(out, "tunnel lxc-ui-lxc-ui-test.example.com (already in place)") || f.count("POST /accounts/"+cfAccount+"/cfd_tunnel") != 0 {
+		t.Fatalf("legacy tunnel not reused: %d\n%s", code, out)
+	}
+}
+
 func TestEdgeApplyStopsBeforeDNSWhenSomethingIsWrong(t *testing.T) {
 	cases := map[string]struct {
 		prep func(m *machine, f *fakeCloudflare)
