@@ -59,6 +59,10 @@ type machine struct {
 	signer *identitytest.Signer
 	st     tenancy.Store
 
+	// apiLimited makes the fake GitHub API answer as it does once its
+	// unauthenticated rate limit is spent.
+	apiLimited bool
+
 	appHandler swap // served on http.sock
 	edge       swap // stands in for Cloudflare's edge
 	signals    []string

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -68,18 +69,66 @@ func (e *Env) fetch(ctx context.Context, url string, max int64) ([]byte, error) 
 	return b, nil
 }
 
+// latestTag names the newest release. GitHub's API answers first; when it
+// will not (its unauthenticated rate limit is 60 requests an hour per
+// address, shared by everything behind one NAT), the redirect that
+// github.com/<repo>/releases/latest answers with names the tag instead.
 func (e *Env) latestTag(ctx context.Context) (string, error) {
+	tag, apiErr := e.latestFromAPI(ctx)
+	if apiErr == nil {
+		return tag, nil
+	}
+	tag, webErr := e.latestFromRedirect(ctx)
+	if webErr == nil {
+		return tag, nil
+	}
+	return "", fmt.Errorf("cannot find the latest release: GitHub's API: %v; the releases page: %v. "+
+		"Name the release instead: lxc-uictl upgrade --to vX.Y.Z", apiErr, webErr)
+}
+
+func (e *Env) latestFromAPI(ctx context.Context) (string, error) {
 	b, err := e.fetch(ctx, e.APIBase+"/releases/latest", maxSmall)
 	if err != nil {
-		return "", fmt.Errorf("cannot ask GitHub for the latest release: %w", err)
+		return "", err
 	}
 	var rel struct {
 		Tag string `json:"tag_name"`
 	}
 	if err := json.Unmarshal(b, &rel); err != nil || !validTag(rel.Tag) {
-		return "", fmt.Errorf("GitHub named an unusable release tag %q", rel.Tag)
+		return "", fmt.Errorf("it named an unusable release tag %q", rel.Tag)
 	}
 	return rel.Tag, nil
+}
+
+// latestFromRedirect asks for releases/latest without following the
+// redirect, and reads the tag from where it points: …/releases/tag/vX.Y.Z.
+func (e *Env) latestFromRedirect(ctx context.Context) (string, error) {
+	url := strings.TrimSuffix(e.ReleaseBase, "/download") + "/latest"
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "lxc-uictl")
+	c := *e.HTTP
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusMovedPermanently &&
+		resp.StatusCode != http.StatusSeeOther && resp.StatusCode != http.StatusTemporaryRedirect {
+		return "", fmt.Errorf("%s answered %s, not a redirect", url, resp.Status)
+	}
+	loc, err := resp.Location()
+	if err != nil {
+		return "", fmt.Errorf("%s redirected nowhere", url)
+	}
+	dir, tag := path.Split(loc.Path)
+	if !strings.HasSuffix(dir, "/tag/") || !validTag(tag) {
+		return "", fmt.Errorf("%s points at %s, which names no release tag", url, loc.Path)
+	}
+	return tag, nil
 }
 
 // release is one downloaded and fully verified release.
