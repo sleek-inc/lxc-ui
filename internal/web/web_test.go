@@ -388,13 +388,30 @@ func TestStateChangesNeedAFormTokenFromThisOrigin(t *testing.T) {
 			r.Header.Set("Sec-Fetch-Site", "cross-site")
 		}),
 		"same-site sibling": w.postRaw(alice, path, form(good), func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "same-site") }),
-		"json body":         w.postRaw(alice, path, form(good), func(r *http.Request) { r.Header.Set("Content-Type", "application/json") }),
-		"text/plain body":   w.postRaw(alice, path, form(good), func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }),
+		"opaque origin, cross-site": w.postRaw(alice, path, form(good), func(r *http.Request) {
+			r.Header.Set("Origin", "null")
+			r.Header.Set("Sec-Fetch-Site", "cross-site")
+		}),
+		"opaque origin, no fetch metadata": w.postRaw(alice, path, form(good), func(r *http.Request) {
+			r.Header.Set("Origin", "null")
+			r.Header.Del("Sec-Fetch-Site")
+		}),
+		"json body":       w.postRaw(alice, path, form(good), func(r *http.Request) { r.Header.Set("Content-Type", "application/json") }),
+		"text/plain body": w.postRaw(alice, path, form(good), func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }),
 	}
 	for name, got := range cases {
 		if got.code != http.StatusForbidden {
 			t.Errorf("%s: %d, want 403", name, got.code)
 		}
+		// The person is signed in, so the page says the change was refused,
+		// not the sign-in, and does not say why.
+		if !strings.Contains(got.body, "Change refused") || !strings.Contains(got.body, "Nothing was changed.") ||
+			strings.Contains(got.body, "did not accept your sign-in") {
+			t.Errorf("%s: refusal page does not explain itself:\n%s", name, got.body)
+		}
+	}
+	if !strings.Contains(w.logs.String(), `403 POST /p/alice/instances/web-01: alice@example.com: post from origin "null"`) {
+		t.Errorf("the log does not name the refused origin:\n%s", w.logs)
 	}
 	if got := w.d.InstanceNames("alice"); len(got) != 1 {
 		t.Fatalf("a forged post deleted the instance: %v", got)
@@ -411,6 +428,36 @@ func TestStateChangesNeedAFormTokenFromThisOrigin(t *testing.T) {
 	}
 	if got := w.d.InstanceNames("alice"); len(got) != 0 {
 		t.Fatalf("genuine delete left %v", got)
+	}
+}
+
+// A browser's own form post must get through. Go test clients send no
+// Origin at all, which hid that every browser post was refused while the
+// console sent Referrer-Policy: no-referrer: browsers then send
+// "Origin: null" even to the page's own origin.
+func TestFormPostsFromABrowserAreAccepted(t *testing.T) {
+	w := newWorld(t)
+	page := w.get(alice, "/p/alice/instances/new")
+	if rp := page.h.Get("Referrer-Policy"); rp != "same-origin" {
+		t.Fatalf("Referrer-Policy %q: browsers send Origin: null on form posts unless it lets the origin through", rp)
+	}
+	for name, origin := range map[string]string{
+		// What Chromium and Firefox send under same-origin.
+		"this origin": "https://" + host,
+		// What they send when a setting or an extension is stricter.
+		"withheld origin": "null",
+	} {
+		vm := strings.ReplaceAll(name, " ", "-")
+		form := url.Values{"csrf": {w.token(alice, "/p/alice/instances/new")}, "name": {vm}, "image": {"debian/13"}, "memory": {"536870912"}}
+		got := w.postRaw(alice, "/p/alice/instances/new", form, func(r *http.Request) {
+			r.Header.Set("Origin", origin)
+			r.Header.Set("Sec-Fetch-Site", "same-origin")
+			r.Header.Set("Sec-Fetch-Mode", "navigate")
+			r.Header.Set("Sec-Fetch-Dest", "document")
+		})
+		if got.code != http.StatusSeeOther {
+			t.Errorf("%s: launch answered %d, want 303:\n%s\n%s", name, got.code, got.body, w.logs)
+		}
 	}
 }
 
@@ -873,7 +920,7 @@ func TestSecurityHeadersAndStaticFiles(t *testing.T) {
 	got := w.get(alice, "/p/alice/instances")
 	for k, v := range map[string]string{
 		"Content-Security-Policy": csp, "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-		"Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8",
+		"Referrer-Policy": "same-origin", "Cache-Control": "no-store", "Content-Type": "text/html; charset=utf-8",
 	} {
 		if got.h.Get(k) != v {
 			t.Errorf("%s = %q, want %q", k, got.h.Get(k), v)

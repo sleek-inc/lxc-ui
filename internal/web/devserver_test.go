@@ -38,9 +38,14 @@ func TestDevServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("serving alice's console on http://%s", ln.Addr())
+	self := "http://" + ln.Addr().String()
 	http.Serve(ln, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		r.Header.Set(identity.Header, w.signer.Token(alice))
-		if r.Header.Get("Origin") != "" {
+		// The browser names this listener as the origin; the console expects
+		// its public hostname. Only that one origin is translated: anything
+		// else the browser sends, "null" included, reaches the console as it
+		// would in production, so the dev server cannot hide a refusal.
+		if r.Header.Get("Origin") == self {
 			r.Header.Set("Origin", "https://"+host)
 		}
 		w.s.ServeHTTP(rw, r)

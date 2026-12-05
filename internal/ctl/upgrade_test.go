@@ -77,8 +77,16 @@ func (r *fakeRelease) assets(t *testing.T) map[string][]byte {
 func (m *machine) publish(latest string, releases map[string]*fakeRelease) {
 	m.t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/releases/latest" {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/") && m.apiLimited:
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+			return
+		case r.URL.Path == "/api/releases/latest":
 			fmt.Fprintf(w, `{"tag_name":%q}`, latest)
+			return
+		case r.URL.Path == "/latest": // github.com/<repo>/releases/latest
+			http.Redirect(w, r, "http://"+r.Host+"/tag/"+latest, http.StatusFound)
 			return
 		}
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/download/"), "/")
@@ -306,6 +314,46 @@ func TestUpgradeToANamedTagAndUnknownTags(t *testing.T) {
 	// "latest" names a release that does not exist.
 	if code, _ := m.run("upgrade"); code != 1 {
 		t.Error("a missing latest release was accepted")
+	}
+}
+
+func TestLatestReleaseWithoutGitHubsAPI(t *testing.T) {
+	m := newMachine(t)
+	m.publish("v0.1.1", map[string]*fakeRelease{"v0.1.1": m.nextRelease()})
+	m.apiLimited = true
+	if code, out := m.run("upgrade", "--check"); code != 0 || !strings.Contains(out, "latest     v0.1.1") {
+		t.Fatalf("check with the API rate-limited: %d\n%s", code, out)
+	}
+	if code, out := m.run("upgrade"); code != 0 || !strings.Contains(out, "latest     v0.1.1") {
+		t.Fatalf("upgrade with the API rate-limited: %d\n%s", code, out)
+	}
+	if got := m.e.installedTag(); got != "v0.1.1" {
+		t.Errorf("installed %s after the upgrade", got)
+	}
+}
+
+func TestLatestReleaseRedirectMustNameATag(t *testing.T) {
+	for name, loc := range map[string]string{
+		"no release yet":  "/releases",
+		"not a tag":       "/tag/latest",
+		"not a tag page":  "/download/v0.1.1",
+		"tag with a path": "/tag/v0.1.1/../../x",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/latest" {
+				w.Header().Set("Location", loc)
+				w.WriteHeader(http.StatusFound)
+				return
+			}
+			http.Error(w, "rate limited", http.StatusForbidden)
+		}))
+		e := &Env{HTTP: srv.Client(), ReleaseBase: srv.URL + "/download", APIBase: srv.URL + "/api"}
+		if tag, err := e.latestTag(context.Background()); err == nil {
+			t.Errorf("%s: accepted %q", name, tag)
+		} else if !strings.Contains(err.Error(), "upgrade --to vX.Y.Z") {
+			t.Errorf("%s: error does not say what to do: %v", name, err)
+		}
+		srv.Close()
 	}
 }
 
