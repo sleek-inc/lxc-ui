@@ -22,10 +22,21 @@ browser ── Cloudflare Access ── cloudflared ── lxc-ui ────�
 
 | Group | Checks |
 |---|---|
-| Edge | No TCP listener outside loopback except sshd. `lxc-ui.service` owns no TCP socket. nftables input policy is drop. The hostname without a session redirects to Access. |
+| Edge | No TCP listener outside loopback except sshd and, when Tailscale runs, its peer API (see below). `lxc-ui.service` owns no TCP socket. nftables input policy is drop. The hostname without a session redirects to Access. |
 | Identity | A request with no JWT, with a JWT signed by an unknown key, and with only an email header each get 403. |
 | Privilege | `lxcui` has no groups, no sudo rule, no login shell. `http.sock` is 0660 `lxcui:cloudflared`. The Incus API is bound to 127.0.0.1 only. The systemd sandbox matches the release. |
 | Tenancy | Two throwaway projects are built the way tenants are; one's certificate cannot read the other's container, create a privileged container, or attach host path `/`. Every tenant project is restricted. No two containers share a uid range. |
 | Supply chain | Both binaries match the release manifest and embed no third-party module. The installed kit matches the release manifest. |
+
+### Tailscale
+
+Tailscale is the one VPN an lxc-ui machine may run. tailscaled's WireGuard traffic is UDP and needs no exception, but in kernel mode it also opens its peer API, a TCP listener on each of the node's Tailscale addresses. The edge check lets that listener stay only in this shape, and fails otherwise:
+
+- It is on one of this node's own Tailscale addresses (100.64.0.0/10 or fd7a:115c:a1e0::/48), at the port tailscaled itself reports for its peer API.
+- It is held by `tailscaled.service` and nothing else, and is bound to `tailscale0` with `SO_BINDTODEVICE`, so the kernel does not answer it from the physical network. verify reads the binding over sock_diag, the interface `ss` uses.
+- tailscaled is 1.106 or newer, the first release whose WireGuard handshake adds ML-KEM-768 to X25519. Both ends need 1.106 for the hybrid handshake; a tailnet policy posture of `node:tsVersion >= '1.106'` on grants to this host keeps older peers out.
+- Tailscale SSH, the web client, Serve and Funnel are off. Each would let the tailnet, or with Funnel the internet, reach this host past sshd and Cloudflare Access, and most of them never show up as a kernel listener. Any field set in the serve config counts, including ones added in later releases.
+
+verify reads these from tailscaled's local API on `/var/run/tailscale/tailscaled.sock`. When a tailscaled process runs and the local API does not answer, the check fails. Userspace networking mode, where the peer API listens on every address, is refused. When no tailscaled runs, none of this applies.
 
 Audience, issuer and expiry handling of the token cannot be probed on a live host without Cloudflare's signing key. Those cases are unit tests that run with a test key when the binary is built.

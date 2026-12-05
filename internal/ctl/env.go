@@ -37,6 +37,10 @@ const (
 	Module        = "github.com/sleek-inc/lxc-ui"
 	IncusAPIAddr  = "127.0.0.1:8443"
 	TunnelMetrics = "127.0.0.1:20241"
+	// TailscaleUnit and TailscaleIface are tailscaled's systemd unit and
+	// the tunnel interface it runs in kernel mode.
+	TailscaleUnit  = "tailscaled.service"
+	TailscaleIface = "tailscale0"
 
 	pathConfig = "/etc/lxc-ui/config.json"
 	pathHost   = "/etc/lxc-ui/host.json"
@@ -59,6 +63,8 @@ const (
 	pathIncusSock  = "/var/lib/incus/unix.socket"
 	pathTunnelDir  = "/etc/cloudflared"
 	pathCgroup     = "/sys/fs/cgroup/system.slice"
+	// pathTailscaleSock is tailscaled's local API, root only.
+	pathTailscaleSock = "/var/run/tailscale/tailscaled.sock"
 )
 
 // Chain is one nftables base chain, as far as verify cares.
@@ -106,6 +112,9 @@ type Env struct {
 	Links Links
 	// Addrs lists an interface's addresses.
 	Addrs func(iface string) ([]netip.Prefix, error)
+	// BoundDevs maps the inode of every listening TCP socket to the index
+	// of the interface it is bound to with SO_BINDTODEVICE, 0 for none.
+	BoundDevs func() (map[uint64]int, error)
 }
 
 // NewEnv is the Env of the real machine.
@@ -120,6 +129,7 @@ func NewEnv(version string) *Env {
 		Arch:          runtime.GOARCH,
 		Links:         newRtnl(lan.Shim),
 		Addrs:         hostAddrs,
+		BoundDevs:     sockDiagBoundDevs,
 	}
 }
 
