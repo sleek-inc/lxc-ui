@@ -444,15 +444,34 @@ install_key() {
 # incus_package: the distribution's own package that carries the daemon, if
 # it has one. incus-base is Incus without the virtual machine stack, which
 # lxc-ui does not use.
+# INCUS_MIN_MAJOR: lxc-ui talks to the Incus API only over TLS with hybrid
+# ML-KEM key exchange. Incus 7.0 and newer negotiate it. Incus 6.0 does not:
+# Ubuntu 24.04's 6.0.0 is built with Go 1.22, which has no ML-KEM, and
+# Debian 13's 6.0.4 declares Go 1.23 in its go.mod, which turns Go's ML-KEM
+# off by default (checked 2026-12-05). So a distribution's own package is
+# used only when it is 7.0 or newer; otherwise Incus comes from Zabbly.
+INCUS_MIN_MAJOR=7
+
+# incus_major VERSION: the major version of a Debian version string such as
+# 1:7.0.2-debian13-1 or 6.0.4-2+deb13u12.
+incus_major() {
+	local v="${1#*:}"
+	v="${v%%.*}"
+	[[ "${v}" =~ ^[0-9]+$ ]] && printf '%s\n' "${v}"
+}
+
 incus_package() {
-	local pkg policy
+	local pkg policy major
 	for pkg in incus-base incus; do
 		# Captured first: piping into `grep -q` under pipefail fails when
 		# grep stops reading at the first match.
 		policy="$(apt-cache policy "${pkg}" 2>/dev/null || true)"
-		if [[ "${policy}" =~ Candidate:\ [0-9] ]]; then
-			printf '%s\n' "${pkg}"
-			return 0
+		if [[ "${policy}" =~ Candidate:\ ([0-9][^[:space:]]*) ]]; then
+			major="$(incus_major "${BASH_REMATCH[1]}")" || continue
+			if ((major >= INCUS_MIN_MAJOR)); then
+				printf '%s\n' "${pkg}"
+				return 0
+			fi
 		fi
 	done
 	return 1
@@ -460,7 +479,7 @@ incus_package() {
 
 phase_packages() {
 	phase 2 "Packages"
-	local missing=() codename dpkg_arch pkg had_incus=0 had_apparmor=0
+	local missing=() codename dpkg_arch pkg version major had_incus=0 had_apparmor=0
 	if have incus; then had_incus=1; fi
 	if have apparmor_parser; then had_apparmor=1; fi
 	have gpg || missing+=(gnupg)
@@ -485,11 +504,16 @@ phase_packages() {
 	if ((had_incus && !had_apparmor)); then INCUS_RESTART_WHY="AppArmor's tools were installed after it started"; fi
 
 	if have incus; then
-		ok "incus $(incus version 2>/dev/null | awk '/Client/ { print $NF }' || true)"
+		version="$(incus version 2>/dev/null | awk '/Client/ { print $NF }' || true)"
+		major="$(incus_major "${version}")" || major=0
+		if ((major < INCUS_MIN_MAJOR)); then
+			die "Incus ${version:-of unknown version} is installed. lxc-ui talks to Incus only over post-quantum TLS (hybrid ML-KEM), which Incus ${INCUS_MIN_MAJOR}.0 and newer negotiate and Incus 6.0 does not. Upgrade Incus to ${INCUS_MIN_MAJOR}.0 or newer, for example from https://pkgs.zabbly.com/incus/${ZABBLY_CHANNEL} (key ${ZABBLY_FPR}), then run the installer again."
+		fi
+		ok "incus ${version}"
 	else
 		if pkg="$(incus_package)"; then
 			apt_install "${pkg}"
-			did "installed ${pkg} from the distribution's own repository"
+			did "installed ${pkg} from the distribution's own repository (Incus ${INCUS_MIN_MAJOR}.0 or newer)"
 		else
 			codename="$(os_field VERSION_CODENAME)"
 			dpkg_arch="$(dpkg --print-architecture)"

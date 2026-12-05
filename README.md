@@ -89,7 +89,7 @@ This is an early release. Before you install it, know that:
 - The storage pool is the `dir` driver, which has no per-instance disk quota. Limits cover instances and memory.
 - `lxc-uictl upgrade` replaces binaries and the kit. A release that changes a systemd unit, the firewall table or an install step is installed by re-running its pinned installer.
 - From v0.2.x to v0.3.0, re-run the v0.3.0 installer instead of `lxc-uictl upgrade`: v0.3.0 changes the tunnel's unit, and lxc-uictl before v0.3.0 neither checks signatures nor downloads post-quantum.
-- It runs on Debian and Ubuntu only. Debian 12 and Ubuntu 22.04 take Incus from the Zabbly repository, a path that has not been run end to end.
+- It runs on Debian and Ubuntu only, with Incus 7.0 or newer from the Zabbly repository: lxc-ui talks to Incus only over post-quantum TLS, which the distributions' own Incus 6.0 packages cannot negotiate. A machine that already runs Incus 6.0 must upgrade it first; the installer stops and says so.
 - Ubuntu 26.04 is not a supported host yet. On the one 26.04 host it has run on, `debian/13` containers never got a network address, because AppArmor denied signals that the image's systemd 257 sends. `ubuntu/24.04` containers passed every isolation check there, so the console now offers `ubuntu/24.04` first on new installs.
 - LAN networking is IPv4 only, and the host can reach only those LAN containers whose address is in the range.
 

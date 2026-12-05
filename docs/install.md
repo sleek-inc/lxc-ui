@@ -4,7 +4,8 @@
 
 ## Requirements
 
-- Debian 13 or Ubuntu 24.04, on x86_64 or aarch64, with systemd and cgroup v2. These two are what the installer is tested on, with the distribution's own Incus 6.0 packages. On Debian 12 and Ubuntu 22.04 the installer takes Incus from the Zabbly repository instead; that path checks the repository's signing key but has not been run end to end.
+- Debian 13 or Ubuntu 24.04, on x86_64 or aarch64, with systemd and cgroup v2. These two are what the installer is tested on. Debian 12 and Ubuntu 22.04 take the same path but have not been run end to end.
+- Incus 7.0 or newer. lxc-ui talks to the Incus API only over TLS with hybrid ML-KEM key exchange, which Incus 7.0 negotiates and Incus 6.0 does not (Ubuntu 24.04's 6.0.0 is built with Go 1.22; Debian 13's 6.0.4 has Go's ML-KEM switched off by its go.mod). The installer uses the distribution's own package only when it is 7.0 or newer, and otherwise installs Incus from Zabbly's `lts-7.0` repository under its pinned signing key. On a machine that already runs Incus 6.0 it stops before changing anything.
 - Root access through `sudo`.
 - A domain on Cloudflare with Zero Trust enabled (a team name chosen), and a hostname under it for the console.
 - A Cloudflare API token for the install. It is used once and stored nowhere. Create it under My Profile > API Tokens > Create Custom Token with:

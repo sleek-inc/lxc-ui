@@ -131,7 +131,8 @@ S
 # reader that stops at the first match breaks the pipe.
 echo "$2:"
 echo "  Installed: (none)"
-if grep -qx "$2" "${LXCUI_SB}/state/incus-candidate"; then echo "  Candidate: 6.0.4-2"; else echo "  Candidate: (none)"; fi
+candidate="$(cat "${LXCUI_SB}/state/incus-candidate-version" 2>/dev/null || echo 1:7.0.2-1)"
+if grep -qx "$2" "${LXCUI_SB}/state/incus-candidate"; then echo "  Candidate: ${candidate}"; else echo "  Candidate: (none)"; fi
 echo "  Version table:"
 for i in $(seq 1 20000); do echo "     6.0.4-2 500 http://deb.debian.org/debian trixie/main amd64 Packages ${i}"; done
 S
@@ -151,7 +152,7 @@ S
 echo "incus $*" >>"${LXCUI_SB}/calls.log"
 st="${LXCUI_SB}/state"
 case "$*" in
-"version") echo "Client version: 6.0.4" ;;
+"version") echo "Client version: $(cat "${st}/incus-version" 2>/dev/null || echo 7.0.2)" ;;
 "admin waitready"*) ;;
 "storage list --format csv") cat "${st}/pools" ;;
 "admin init --preseed") cat >"${st}/preseed.yaml"; echo "default,dir" >"${st}/pools"; echo "127.0.0.1:8443" >"${st}/https" ;;
@@ -660,6 +661,26 @@ S
 	check "no SSH server: the firewall has no SSH rule" lacks "${SB}/root/etc/lxc-ui/firewall.nft" "tcp dport {"
 	check "no SSH server: the firewall still drops" has "${SB}/root/etc/lxc-ui/firewall.nft" "policy drop;"
 	check "no SSH server: recorded as such" has "${SB}/calls.log" "lxc-uictl setup host --ssh-ports  --admin admin"
+	rm -rf "${SB}"
+
+	# Incus 6.0 cannot negotiate ML-KEM, and lxc-ui will not talk to it.
+	sandbox
+	echo "incus" >"${SB}/state/incus-candidate"
+	echo "6.0.4-2+deb13u12" >"${SB}/state/incus-candidate-version"
+	install_run
+	check "the distribution's Incus 6.0 is passed over" is "$(grep -cx 'apt-get install -y --no-install-recommends incus' "${SB}/calls.log" | head -1)" 1
+	check "for Zabbly's lts-7.0, under its pinned key" test -e "${SB}/root/etc/apt/sources.list.d/zabbly-incus-lts-7.0.sources"
+	check "and the install completes" has "${SB}/out.log" "every check passed"
+	rm -rf "${SB}"
+
+	sandbox
+	touch "${SB}/state/have-incus"
+	echo "6.0.4" >"${SB}/state/incus-version"
+	echo "default,dir" >"${SB}/state/pools"
+	install_run
+	check "an installed Incus 6.0 stops the install" is "$?" 1
+	check "and says why and what to do" has "${SB}/out.log" "Incus 6.0.4 is installed. lxc-ui talks to Incus only over post-quantum TLS"
+	check "before any user or file of lxc-ui exists" is "$(calls useradd)$(test -e "${SB}/root/usr/local/bin/lxc-ui" && echo y)" 0
 	rm -rf "${SB}"
 
 	sandbox

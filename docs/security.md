@@ -23,7 +23,7 @@ Traffic recorded today can be decrypted once a large quantum computer exists, so
 
 | Path | How |
 |---|---|
-| Every TLS client in `lxc-ui` and `lxc-uictl`: the Incus API on loopback, Access's signing keys, the Cloudflare API, the public hostname (verify), release downloads | TLS 1.3 only, key exchange X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024 only (`internal/pqtls`). A second check after each handshake refuses anything else, whatever a later Go defaults to. |
+| Every TLS client in `lxc-ui` and `lxc-uictl`: the Incus API on loopback (which is why Incus 7.0 or newer is required), Access's signing keys, the Cloudflare API, the public hostname (verify), release downloads | TLS 1.3 only, key exchange X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024 only (`internal/pqtls`). A second check after each handshake refuses anything else, whatever a later Go defaults to. |
 | The tunnel to Cloudflare | `cloudflared` runs with `--protocol quic --post-quantum`, and its config says the same: QUIC over outbound UDP 7844 with hybrid ML-KEM, no fallback to HTTP/2 or to a classical exchange. The verify check on the Access redirect fails when the unit differs from the release, has a drop-in, or the config does not demand this. |
 | Tailscale | 1.106 or newer, whose WireGuard handshake adds ML-KEM-768 (below). |
 | Releases | Served from GitHub Pages, which negotiates X25519MLKEM768; `github.com` does not. `SHA256SUMS` is signed with ML-DSA-87 and with Ed25519, and both must verify. `lxc-uictl upgrade` checks both with Go's implementation; `install.sh` checks both with OpenSSL 3.5 or newer, and the Ed25519 one alone, saying so, on OpenSSL 3.0. See [docs/release-interface.md](release-interface.md). |
