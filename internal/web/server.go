@@ -44,6 +44,13 @@ const (
 	forbiddenBody = "403 Forbidden\n\nThis console did not accept your sign-in. " +
 		"If you expected access, ask the operator of this machine to add your email as a tenant.\n" +
 		"To sign in with another email, sign out at /cdn-cgi/access/logout on this hostname.\n"
+
+	// postRefused is shown to a signed-in person whose change failed
+	// checkPost. The precise reason goes to the log only.
+	postRefused = "Nothing was changed. The console could not confirm that this form was sent from its own page, " +
+		"so it refused the change. This happens when a page has been open for more than 12 hours, or when a browser " +
+		"setting or extension hides where a form was sent from. Reload the page and try again. If it keeps happening, " +
+		"ask your operator: the console's log names the reason."
 )
 
 // Config is everything the console needs. All fields but Now and Log are
@@ -182,7 +189,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", csp)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
-	h.Set("Referrer-Policy", "no-referrer")
+	// same-origin, not no-referrer: under no-referrer browsers send
+	// "Origin: null" with every form post, and checkPost needs the real
+	// origin. Nothing is sent to any other site either way.
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Cache-Control", "no-store")
@@ -196,7 +206,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet, http.MethodHead:
 	case http.MethodPost:
 		if err := s.checkPost(r, id); err != nil {
-			s.forbid(w, r, fmt.Errorf("%s: %w", id.Email(), err))
+			s.refusePost(w, r, id, err)
 			return
 		}
 	default:
@@ -217,11 +227,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // comes from this origin, and the form must carry a token issued to this
 // identity.
 func (s *Server) checkPost(r *http.Request, id identity.Identity) error {
-	if o := r.Header.Get("Origin"); o != "" && o != "https://"+s.cfg.Hostname {
-		return fmt.Errorf("post from origin %q", o)
-	}
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+	site := r.Header.Get("Sec-Fetch-Site")
+	if site != "" && site != "same-origin" {
 		return fmt.Errorf("post with Sec-Fetch-Site %q", site)
+	}
+	switch o := r.Header.Get("Origin"); {
+	case o == "", o == "https://"+s.cfg.Hostname:
+	case o == "null" && site == "same-origin":
+		// A browser still sends "null" for its own page's form when a
+		// setting or an extension imposes a stricter referrer policy than
+		// ours. No page can set Sec-Fetch-Site, and every opaque origin
+		// (a sandboxed frame, a data: URL) is cross-site to it, so
+		// same-origin here really is this console's own page.
+	default:
+		return fmt.Errorf("post from origin %q", o)
 	}
 	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
 		return fmt.Errorf("post with content type %q", ct)
@@ -246,6 +265,16 @@ func (s *Server) forbid(w http.ResponseWriter, r *http.Request, why error) {
 	if r.Method != http.MethodHead {
 		w.Write([]byte(forbiddenBody))
 	}
+}
+
+// refusePost answers a post that failed checkPost. The sign-in was already
+// verified, so unlike forbid it may say that the change, not the person, was
+// refused, inside the console's own shell.
+func (s *Server) refusePost(w http.ResponseWriter, r *http.Request, id identity.Identity, why error) {
+	s.cfg.Log.Printf("403 %s %s: %s: %v", r.Method, r.URL.Path, id.Email(), why)
+	p := messagePage{page: s.page(id, "", "Change refused", crumb{Label: "change refused"}), Heading: "Change refused"}
+	p.Notice = &notice{"danger", postRefused}
+	s.render(w, r, http.StatusForbidden, "message", p)
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request, id identity.Identity) {
