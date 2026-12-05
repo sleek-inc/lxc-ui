@@ -223,6 +223,10 @@ func TestEdgeApplyCreatesEverythingInOrder(t *testing.T) {
 			t.Errorf("config.yml lacks %q:\n%s", want, yml)
 		}
 	}
+	// What edge apply writes is what verify demands: a post-quantum tunnel.
+	if ok, why := (&verifier{ctx: ctx, e: m.e}).tunnelPostQuantum(); !ok {
+		t.Errorf("verify refuses the tunnel config edge apply wrote: %s\n%s", why, yml)
+	}
 	var creds map[string]string
 	json.Unmarshal([]byte(m.read(pathTunnelDir+"/"+cfTunnel+".json")), &creds)
 	if creds["AccountTag"] != cfAccount || creds["TunnelID"] != cfTunnel || creds["TunnelSecret"] != f.secrets[0] {

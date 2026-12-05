@@ -12,7 +12,8 @@
 #   LXCUI_LIVE_UBUNTU_MIRROR=http://sg.archive.ubuntu.com/ubuntu tests/live/run.sh ubuntu:24.04
 #
 # Once the pinned release is published, the download can be real too: the
-# installer then fetches the release from GitHub exactly as a user's would.
+# installer then fetches the release from the release site exactly as a
+# user's would.
 #
 #   LXCUI_LIVE_PUBLISHED=1 tests/live/run.sh debian:13
 #
@@ -23,7 +24,8 @@
 # when the run ends. Nothing is left on the machine that runs it.
 #
 # Two things cannot be real here and are stood in for: the release download
-# (the files come from ./dist; the SHA-256 check on them is the real one) and
+# (the files come from ./dist, signed with a throwaway key; the signature
+# and SHA-256 checks on them are the real ones) and
 # Cloudflare (config files are written by hand, the tunnel unit is not
 # started, and the tokens the console is driven with are signed by
 # tests/live/fakeaccess, which the test machine is told to trust).
@@ -35,6 +37,15 @@ tag="$(sed -n 's/^LXCUI_TAG="\(.*\)"$/\1/p' install.sh)"
 
 scripts/release.sh "${tag}" >/dev/null
 work="$(mktemp -d)"
+# Unless the release is the published one, it is signed with a throwaway
+# key, which inside.sh tells the installer to trust.
+if [[ "${LXCUI_LIVE_PUBLISHED:-}" != 1 ]]; then
+	go run ./internal/release/releasetool keygen "${work}/keys" >/dev/null
+	LXCUI_RELEASE_SIGNING_KEY="$(cat "${work}/keys/signing-key")" go run ./internal/release/releasetool sign --test-key "${tag}" dist >/dev/null
+	rm "${work}/keys/signing-key"
+else
+	mkdir "${work}/keys"
+fi
 CGO_ENABLED=0 go test -c -o "${work}/ctl.test" ./internal/ctl
 CGO_ENABLED=0 go build -trimpath -o "${work}/fakeaccess" ./tests/live/fakeaccess
 cleanup() {
@@ -48,7 +59,7 @@ docker run -d --name "${name}" \
 	--security-opt apparmor=unconfined --security-opt seccomp=unconfined \
 	--cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:exec --stop-signal SIGRTMIN+3 \
 	-e "MIRROR=${LXCUI_LIVE_UBUNTU_MIRROR:-}" -e "LXCUI_LIVE_PUBLISHED=${LXCUI_LIVE_PUBLISHED:-}" \
-	-v "${PWD}:/repo:ro" -v "${work}/ctl.test:/ctl.test:ro" -v "${work}/fakeaccess:/fakeaccess:ro" "${image}" \
+	-v "${PWD}:/repo:ro" -v "${work}/ctl.test:/ctl.test:ro" -v "${work}/fakeaccess:/fakeaccess:ro" -v "${work}/keys:/keys:ro" "${image}" \
 	bash -c 'export DEBIAN_FRONTEND=noninteractive
 		if [ -n "${MIRROR}" ] && [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
 			sed -i "s|http://archive.ubuntu.com/ubuntu/\{0,1\}|${MIRROR}/|g; s|http://security.ubuntu.com/ubuntu/\{0,1\}|${MIRROR}/|g" /etc/apt/sources.list.d/ubuntu.sources

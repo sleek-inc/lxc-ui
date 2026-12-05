@@ -9,6 +9,7 @@ LXC UI is a multi-tenant web console for LXC containers on your own Linux host. 
 - **Containers for everyone, one host.** Each tenant is a restricted Incus project with its own network and its own certificate. `/lxc-tenant-add alice@example.com` previews what it will create for a new tenant, then creates it.
 - **Private by default, on your LAN when you want it.** Containers sit behind NAT on the tenant's own bridge. On a private network you can let a tenant you trust launch containers straight onto the LAN, with a fixed address prefilled on the launch form.
 - **A host you run by asking.** The installer puts a Claude Code kit on the host: commands for status, verify, adding and removing tenants and upgrading, plus a read-only auditor agent that reviews what changed.
+- **Post-quantum by default.** Every TLS connection either binary makes, and the Cloudflare tunnel, uses hybrid ML-KEM key exchange and refuses anything else. Releases are signed with ML-DSA-87 and Ed25519. See [docs/security.md](docs/security.md#post-quantum-key-exchange-and-signed-releases).
 - **Checks that ask the system, not the agent.** `lxc-uictl verify` runs 19 checks against procfs, cgroupfs, netlink, `/etc` and the Incus API. Upgrades run them too, and roll back on their own if one fails.
 
 ## Safe to put on your machine
@@ -71,7 +72,7 @@ Tenants use the web UI. You use these, in Claude Code on the host:
 | `/lxc-verify` | Runs the 19 checks, and offers a repair when one fails. |
 | `/lxc-tenant-add EMAIL` | Previews, then creates the tenant's project, bridge, certificate and login mapping. |
 | `/lxc-tenant-remove EMAIL` | Previews what will be destroyed, then asks you to type the project's name. |
-| `/lxc-upgrade` | Checks the new release's SHA-256, verifies, replaces the binaries, verifies again, and rolls back on its own if a check that passed before fails after. |
+| `/lxc-upgrade` | Checks the new release's two signatures and SHA-256, verifies, replaces the binaries, verifies again, and rolls back on its own if a check that passed before fails after. |
 | `lxc-ui-auditor` agent | Reviews what changed and whether anything was edited by hand. Never writes. |
 
 One step always stays with you, because no Cloudflare token stays on the machine: adding a tenant's email to the Access policy in Cloudflare Zero Trust, or removing it. `lxc-uictl` prints it as a `todo` line. A removed tenant gets 403 at once, whether or not you have done that step yet.
@@ -87,6 +88,7 @@ This is an early release. Before you install it, know that:
 - Volumes is an empty state.
 - The storage pool is the `dir` driver, which has no per-instance disk quota. Limits cover instances and memory.
 - `lxc-uictl upgrade` replaces binaries and the kit. A release that changes a systemd unit, the firewall table or an install step is installed by re-running its pinned installer.
+- From v0.2.x to v0.3.0, re-run the v0.3.0 installer instead of `lxc-uictl upgrade`: v0.3.0 changes the tunnel's unit, and lxc-uictl before v0.3.0 neither checks signatures nor downloads post-quantum.
 - It runs on Debian and Ubuntu only. Debian 12 and Ubuntu 22.04 take Incus from the Zabbly repository, a path that has not been run end to end.
 - Ubuntu 26.04 is not a supported host yet. On the one 26.04 host it has run on, `debian/13` containers never got a network address, because AppArmor denied signals that the image's systemd 257 sends. `ubuntu/24.04` containers passed every isolation check there, so the console now offers `ubuntu/24.04` first on new installs.
 - LAN networking is IPv4 only, and the host can reach only those LAN containers whose address is in the range.

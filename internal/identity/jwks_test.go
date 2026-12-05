@@ -3,14 +3,18 @@ package identity
 import (
 	"context"
 	"crypto/rsa"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sleek-inc/lxc-ui/internal/pqtls"
 )
 
 func jwk(kid string, k *rsa.PublicKey) map[string]any {
@@ -170,5 +174,18 @@ func TestJWKSDropsKeysAfterHardLimit(t *testing.T) {
 	now = now.Add(hardMaxAge + time.Second)
 	if _, err := c.Key(context.Background(), "k1"); !errors.Is(err, ErrUnknownKey) {
 		t.Fatalf("stale key set still trusted after %v: %v", hardMaxAge, err)
+	}
+}
+
+// The key set is fetched over TLS 1.3 with hybrid ML-KEM key exchange only.
+func TestDefaultKeySetClientIsPostQuantumOnly(t *testing.T) {
+	j := NewJWKS("https://team.cloudflareaccess.com", nil)
+	tr, ok := j.client.Transport.(*http.Transport)
+	if !ok || tr.TLSClientConfig == nil {
+		t.Fatalf("default client has no TLS policy: %#v", j.client.Transport)
+	}
+	cfg := tr.TLSClientConfig
+	if cfg.MinVersion != tls.VersionTLS13 || !slices.Equal(cfg.CurvePreferences, pqtls.Groups) || cfg.VerifyConnection == nil {
+		t.Fatalf("default client TLS policy: min %x, groups %v", cfg.MinVersion, cfg.CurvePreferences)
 	}
 }

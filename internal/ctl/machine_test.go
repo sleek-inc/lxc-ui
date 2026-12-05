@@ -59,10 +59,6 @@ type machine struct {
 	signer *identitytest.Signer
 	st     tenancy.Store
 
-	// apiLimited makes the fake GitHub API answer as it does once its
-	// unauthenticated rate limit is spent.
-	apiLimited bool
-
 	appHandler swap // served on http.sock
 	edge       swap // stands in for Cloudflare's edge
 	signals    []string
@@ -193,6 +189,8 @@ var kitFiles = map[string]string{
 }
 
 const (
+	unitTunnel  = "[Service]\nExecStart=/usr/bin/cloudflared tunnel --config /etc/cloudflared/config.yml --protocol quic --post-quantum run\n"
+	tunnelCfg   = "tunnel: x\nno-autoupdate: true\nprotocol: quic\npost-quantum: true\ningress:\n  - service: http_status:404\n"
 	unitService = "[Service]\nUser=lxcui\nNoNewPrivileges=yes\n"
 	unitSocket  = "[Socket]\nListenStream=/run/lxc-ui/http.sock\nSocketMode=0660\nSocketUser=lxcui\nSocketGroup=cloudflared\n"
 )
@@ -203,6 +201,7 @@ func (m *machine) writeManifest() {
 	entries := map[string]string{
 		"deploy/" + AppUnit:    sum(unitService),
 		"deploy/" + SocketUnit: sum(unitSocket),
+		"deploy/" + TunnelUnit: sum(unitTunnel),
 	}
 	for name, body := range kitFiles {
 		entries[name] = sum(body)
@@ -304,6 +303,8 @@ func newMachine(t *testing.T) *machine {
 	copyFile(t, self, m.path(pathCtl), 0o755)
 	m.write(pathUnits+"/"+AppUnit, unitService, 0o644)
 	m.write(pathUnits+"/"+SocketUnit, unitSocket, 0o644)
+	m.write(pathUnits+"/"+TunnelUnit, unitTunnel, 0o644)
+	m.write(pathTunnelDir+"/config.yml", tunnelCfg, 0o644)
 	for name, body := range kitFiles {
 		rel := strings.TrimPrefix(name, "kit/")
 		m.write(kitDir+"/"+rel, body, 0o644)

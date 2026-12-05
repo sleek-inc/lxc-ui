@@ -72,7 +72,7 @@ var checks = []check{
 	{"edge", "No TCP listener outside loopback except sshd and Tailscale's peer API", (*verifier).edgeListeners},
 	{"edge", "lxc-ui.service owns no TCP socket", (*verifier).edgeAppSockets},
 	{"edge", "nftables input policy is drop", (*verifier).edgeFirewall},
-	{"edge", "Hostname without a session redirects to Access", (*verifier).edgeAccess},
+	{"edge", "Hostname without a session redirects to Access", (*verifier).edgeAccess}, // and the tunnel is post-quantum
 
 	{"identity", "Request with no JWT returns 403", (*verifier).identityNoJWT},
 	{"identity", "JWT signed by an unknown key returns 403", (*verifier).identityUnknownKey},
@@ -334,9 +334,17 @@ func (v *verifier) edgeFirewall() (bool, string) {
 	return good()
 }
 
+// edgeAccess asks the public hostname for a page without a session, over
+// the post-quantum-only client, and wants Access's login redirect. The
+// tunnel behind the hostname must be post-quantum too: cloudflared's unit is
+// the release's, with no drop-in, and its config demands QUIC with hybrid
+// ML-KEM key exchange.
 func (v *verifier) edgeAccess() (bool, string) {
 	if v.cfgErr != nil {
 		return bad("%v", v.cfgErr)
+	}
+	if ok, why := v.tunnelPostQuantum(); !ok {
+		return false, why
 	}
 	client := *v.e.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -353,6 +361,58 @@ func (v *verifier) edgeAccess() (bool, string) {
 	loc, _ := url.Parse(resp.Header.Get("Location"))
 	if resp.StatusCode != http.StatusFound || loc == nil || loc.Scheme != "https" || loc.Hostname() != v.cfg.TeamDomain {
 		return bad("https://%s/ answered %d with Location %q, want a 302 to %s", v.cfg.Hostname, resp.StatusCode, resp.Header.Get("Location"), v.cfg.TeamDomain)
+	}
+	return good()
+}
+
+// tunnelPQLines are the lines edge apply writes into cloudflared's config
+// to make the tunnel post-quantum only.
+var tunnelPQLines = []string{"protocol: quic", "post-quantum: true"}
+
+func (v *verifier) tunnelPostQuantum() (bool, string) {
+	m, err := v.e.manifest()
+	if err != nil {
+		return bad("cannot read the release manifest: %v", err)
+	}
+	unit, err := os.ReadFile(v.e.P(pathUnits + "/" + TunnelUnit))
+	if err != nil {
+		return bad("%v", err)
+	}
+	if err := m.Check("deploy/"+TunnelUnit, unit); err != nil {
+		return bad("%s differs from the release, which runs the tunnel post-quantum only: %v", TunnelUnit, err)
+	}
+	if ok, why := noDropIns(v.e, TunnelUnit); !ok {
+		return false, why
+	}
+	cfg, err := os.ReadFile(v.e.P(pathTunnelDir + "/config.yml"))
+	if err != nil {
+		return bad("%v", err)
+	}
+	have := map[string]int{}
+	for _, line := range strings.Split(string(cfg), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "protocol:") || strings.HasPrefix(line, "post-quantum:") || strings.HasPrefix(line, "pq:") {
+			have[line]++
+		}
+	}
+	for _, want := range tunnelPQLines {
+		if have[want] != 1 {
+			return bad("%s/config.yml does not demand a post-quantum tunnel (want %q once). Run the installer again to rewrite it", pathTunnelDir, want)
+		}
+	}
+	if len(have) != len(tunnelPQLines) {
+		return bad("%s/config.yml sets the tunnel protocol more than once", pathTunnelDir)
+	}
+	return good()
+}
+
+// noDropIns refuses a unit that a drop-in directory overrides.
+func noDropIns(e *Env, unit string) (bool, string) {
+	for _, dir := range []string{"/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system",
+		"/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient"} {
+		if entries, err := os.ReadDir(e.P(dir + "/" + unit + ".d")); err == nil && len(entries) > 0 {
+			return bad("%s/%s.d overrides the unit with %s", dir, unit, entries[0].Name())
+		}
 	}
 	return good()
 }
@@ -571,11 +631,8 @@ func (v *verifier) privilegeSandbox() (bool, string) {
 		if err := m.Check("deploy/"+unit, data); err != nil {
 			return bad("%s differs from the release: %v", unit, err)
 		}
-		for _, dir := range []string{"/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system",
-			"/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient"} {
-			if entries, err := os.ReadDir(v.e.P(dir + "/" + unit + ".d")); err == nil && len(entries) > 0 {
-				return bad("%s/%s.d overrides the unit with %s", dir, unit, entries[0].Name())
-			}
+		if ok, why := noDropIns(v.e, unit); !ok {
+			return false, why
 		}
 	}
 	acct, err := v.e.account(AppUser)

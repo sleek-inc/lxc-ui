@@ -1,12 +1,12 @@
 ---
-description: Upgrade lxc-ui to the latest release after checking its SHA-256, with automatic rollback
+description: Upgrade lxc-ui to the latest release after checking its signatures and SHA-256, with automatic rollback
 argument-hint: "[vX.Y.Z]"
 allowed-tools: Bash(sudo lxc-uictl upgrade:*), Bash(sudo lxc-uictl verify)
 ---
 
 Use the lxc-ui skill.
 
-1. Run `sudo lxc-uictl upgrade --check` (add `--to $ARGUMENTS` if a version was given) and show its output: the installed version, the target version, and that the download matches the release manifest.
+1. Run `sudo lxc-uictl upgrade --check` (add `--to $ARGUMENTS` if a version was given) and show its output: the installed version, the target version, that the release manifest's ML-DSA-87 and Ed25519 signatures verified, and that the download matches the manifest.
 2. If the machine already runs that version, say so and stop.
 3. Otherwise say what will happen: both binaries and the Claude Code kit are replaced, the web app restarts for about a second, containers keep running, and the previous binaries are kept. Ask whether to proceed.
 4. On a yes, run `sudo lxc-uictl upgrade` (with the same `--to` if one was given) and show its output.

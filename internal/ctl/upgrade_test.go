@@ -5,25 +5,36 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"fmt"
+	"crypto/tls"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/sleek-inc/lxc-ui/internal/pqtls"
+	"github.com/sleek-inc/lxc-ui/internal/release"
 )
 
-// fakeRelease is a GitHub release as files: SHA256SUMS, two binaries and the
-// kit archive.
+// fakeRelease is a release as files: SHA256SUMS, its two signatures, two
+// binaries and the kit archive.
 type fakeRelease struct {
 	app, ctl []byte
 	files    map[string]string // kit/… and deploy/… by manifest name
-	// tamper edits an asset after the manifest was computed.
+	// tamper edits an asset after the manifest was computed and signed.
 	tamper map[string][]byte
 	extra  map[string]string // archive entries that are not in the manifest
+	// signer signs the manifest instead of the machine's trusted key.
+	signer *release.Signer
+	// tag is the tag the manifest names instead of the one it is served as.
+	tag string
+	// unsigned publishes no signatures, like releases before v0.3.0.
+	unsigned bool
 }
 
 func kitTar(t *testing.T, files map[string]string) []byte {
@@ -45,7 +56,7 @@ func kitTar(t *testing.T, files map[string]string) []byte {
 	return buf.Bytes()
 }
 
-func (r *fakeRelease) assets(t *testing.T) map[string][]byte {
+func (r *fakeRelease) assets(t *testing.T, tag string, trusted *release.Signer) map[string][]byte {
 	archive := map[string]string{}
 	for n, b := range r.files {
 		archive[n] = b
@@ -65,33 +76,55 @@ func (r *fakeRelease) assets(t *testing.T) map[string][]byte {
 	for n, b := range r.files {
 		lines = append(lines, sum(b)+"  "+n)
 	}
+	if r.tag != "" {
+		tag = r.tag
+	}
+	lines = append(lines, release.TagSum(tag)+"  "+release.TagEntry)
 	sort.Strings(lines)
-	out["SHA256SUMS"] = []byte(strings.Join(lines, "\n") + "\n")
+	out[release.SumsName] = []byte(strings.Join(lines, "\n") + "\n")
+	if !r.unsigned {
+		s := trusted
+		if r.signer != nil {
+			s = r.signer
+		}
+		m, e, err := s.Sign(out[release.SumsName])
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[release.MLDSASigName], out[release.EdSigName] = m, e
+	}
 	for n, b := range r.tamper {
 		out[n] = b
 	}
 	return out
 }
 
-// publish serves releases the way GitHub does and points the machine at it.
+// releaseSigner is the test's release key, generated once: ML-DSA key
+// generation is cheap, but there is no need to repeat it per test.
+var releaseSigner = func() *release.Signer {
+	s, err := release.GenerateSigner()
+	if err != nil {
+		panic(err)
+	}
+	return s
+}()
+
+// publish serves releases the way the release site does and points the
+// machine at it, trusting releaseSigner.
 func (m *machine) publish(latest string, releases map[string]*fakeRelease) {
+	m.publishLatest(latest+"\n", releases)
+}
+
+func (m *machine) publishLatest(latestBody string, releases map[string]*fakeRelease) {
 	m.t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case strings.HasPrefix(r.URL.Path, "/api/") && m.apiLimited:
-			w.Header().Set("X-RateLimit-Remaining", "0")
-			http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
-			return
-		case r.URL.Path == "/api/releases/latest":
-			fmt.Fprintf(w, `{"tag_name":%q}`, latest)
-			return
-		case r.URL.Path == "/latest": // github.com/<repo>/releases/latest
-			http.Redirect(w, r, "http://"+r.Host+"/tag/"+latest, http.StatusFound)
+		if r.URL.Path == "/latest" {
+			io.WriteString(w, latestBody)
 			return
 		}
-		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/download/"), "/")
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/releases/"), "/")
 		if len(parts) == 2 && releases[parts[0]] != nil {
-			if b, ok := releases[parts[0]].assets(m.t)[parts[1]]; ok {
+			if b, ok := releases[parts[0]].assets(m.t, parts[0], releaseSigner)[parts[1]]; ok {
 				w.Write(b)
 				return
 			}
@@ -99,7 +132,8 @@ func (m *machine) publish(latest string, releases map[string]*fakeRelease) {
 		http.NotFound(w, r)
 	}))
 	m.t.Cleanup(srv.Close)
-	m.e.ReleaseBase, m.e.APIBase = srv.URL+"/download", srv.URL+"/api"
+	m.e.ReleaseBase, m.e.LatestURL = srv.URL+"/releases", srv.URL+"/latest"
+	m.e.ReleaseKeys = []release.Key{releaseSigner.Key()}
 	edge := m.e.HTTP.Transport
 	m.e.HTTP = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == strings.TrimPrefix(srv.URL, "http://") {
@@ -118,7 +152,7 @@ func (m *machine) nextRelease() *fakeRelease {
 	self, _ := os.Executable()
 	exe, _ := os.ReadFile(self)
 	r := &fakeRelease{app: append(append([]byte{}, exe...), "lxc-ui v0.1.1"...), ctl: append(append([]byte{}, exe...), "lxc-uictl v0.1.1"...),
-		files: map[string]string{"deploy/" + AppUnit: unitService, "deploy/" + SocketUnit: unitSocket}}
+		files: map[string]string{"deploy/" + AppUnit: unitService, "deploy/" + SocketUnit: unitSocket, "deploy/" + TunnelUnit: unitTunnel}}
 	for n, b := range kitFiles {
 		r.files[n] = b
 	}
@@ -134,7 +168,7 @@ func TestUpgradeCheckChangesNothing(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("check: %d\n%s", code, out)
 	}
-	wantOut(t, out, "installed  v0.1.0", "latest     v0.1.1", "matches release manifest")
+	wantOut(t, out, "installed  v0.1.0", "latest     v0.1.1", "ML-DSA-87 and Ed25519 signatures on the manifest verified", "matches release manifest")
 	if after, _ := sha256File(m.path(pathApp)); after != before || m.read(pathRelease) != "v0.1.0\n" || len(m.signals) != 0 {
 		t.Fatal("--check changed the machine")
 	}
@@ -317,43 +351,79 @@ func TestUpgradeToANamedTagAndUnknownTags(t *testing.T) {
 	}
 }
 
-func TestLatestReleaseWithoutGitHubsAPI(t *testing.T) {
-	m := newMachine(t)
-	m.publish("v0.1.1", map[string]*fakeRelease{"v0.1.1": m.nextRelease()})
-	m.apiLimited = true
-	if code, out := m.run("upgrade", "--check"); code != 0 || !strings.Contains(out, "latest     v0.1.1") {
-		t.Fatalf("check with the API rate-limited: %d\n%s", code, out)
-	}
-	if code, out := m.run("upgrade"); code != 0 || !strings.Contains(out, "latest     v0.1.1") {
-		t.Fatalf("upgrade with the API rate-limited: %d\n%s", code, out)
-	}
-	if got := m.e.installedTag(); got != "v0.1.1" {
-		t.Errorf("installed %s after the upgrade", got)
+func TestLatestFileMustNameATag(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty":           "",
+		"not a tag":       "latest\n",
+		"two tags":        "v0.1.1\nv0.1.2\n",
+		"tag with a path": "v0.1.1/../../x\n",
+		"html":            "<html>404</html>",
+		"too long":        "v0.1.1" + strings.Repeat(" ", 100),
+	} {
+		m := newMachine(t)
+		m.publishLatest(body, map[string]*fakeRelease{"v0.1.1": m.nextRelease()})
+		code, out := m.run("upgrade", "--check")
+		if code != 1 || !strings.Contains(out, "upgrade --to vX.Y.Z") {
+			t.Errorf("%s: exit %d, error does not say what to do:\n%s", name, code, out)
+		}
 	}
 }
 
-func TestLatestReleaseRedirectMustNameATag(t *testing.T) {
-	for name, loc := range map[string]string{
-		"no release yet":  "/releases",
-		"not a tag":       "/tag/latest",
-		"not a tag page":  "/download/v0.1.1",
-		"tag with a path": "/tag/v0.1.1/../../x",
-	} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/latest" {
-				w.Header().Set("Location", loc)
-				w.WriteHeader(http.StatusFound)
-				return
+// Every byte of a release is worthless until both signatures on its
+// manifest verify under a built-in key and the manifest names the tag.
+func TestUpgradeRefusesAnUnsignedOrMisattributedRelease(t *testing.T) {
+	stranger, err := release.GenerateSigner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		breakIt func(r *fakeRelease)
+		want    string
+	}{
+		"no signatures (a release before v0.3.0)": {func(r *fakeRelease) { r.unsigned = true }, "has no ML-DSA signature"},
+		"signed by an unknown key":                {func(r *fakeRelease) { r.signer = stranger }, "not signed by a trusted release key"},
+		"manifest edited after signing": {func(r *fakeRelease) {
+			r.tamper = map[string][]byte{release.SumsName: append(r.assets(t, "v0.1.1", releaseSigner)[release.SumsName], "0000000000000000000000000000000000000000000000000000000000000000  extra\n"...)}
+		}, "not signed by a trusted release key"},
+		"ML-DSA signature missing": {func(r *fakeRelease) { r.tamper = map[string][]byte{release.MLDSASigName: nil} }, "not signed"},
+		"Ed25519 signature from another release": {func(r *fakeRelease) {
+			other := &fakeRelease{app: []byte("x"), ctl: []byte("y")}
+			r.tamper = map[string][]byte{release.EdSigName: other.assets(t, "v0.1.1", releaseSigner)[release.EdSigName]}
+		}, "not signed"},
+		// An older release, validly signed, served under a newer tag.
+		"manifest of another tag": {func(r *fakeRelease) { r.tag = "v0.1.0" }, "not the manifest of v0.1.1"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := newMachine(t)
+			rel := m.nextRelease()
+			c.breakIt(rel)
+			m.publish("v0.1.1", map[string]*fakeRelease{"v0.1.1": rel})
+			before, _ := sha256File(m.path(pathApp))
+			code, out := m.run("upgrade")
+			if code != 1 || !strings.Contains(out, "Nothing was changed") || !strings.Contains(out, c.want) {
+				t.Fatalf("exit %d, want %q\n%s", code, c.want, out)
 			}
-			http.Error(w, "rate limited", http.StatusForbidden)
-		}))
-		e := &Env{HTTP: srv.Client(), ReleaseBase: srv.URL + "/download", APIBase: srv.URL + "/api"}
-		if tag, err := e.latestTag(context.Background()); err == nil {
-			t.Errorf("%s: accepted %q", name, tag)
-		} else if !strings.Contains(err.Error(), "upgrade --to vX.Y.Z") {
-			t.Errorf("%s: error does not say what to do: %v", name, err)
-		}
-		srv.Close()
+			if after, _ := sha256File(m.path(pathApp)); after != before || m.read(pathRelease) != "v0.1.0\n" || len(m.signals) != 0 {
+				t.Fatal("a refused release changed the machine")
+			}
+		})
+	}
+}
+
+// A real machine fetches releases from the Pages site, over the
+// post-quantum-only client, and trusts the built-in key.
+func TestRealMachineDefaults(t *testing.T) {
+	e := NewEnv("v0.3.0")
+	if e.ReleaseBase != "https://sleek-inc.github.io/lxc-ui/releases" || e.LatestURL != "https://sleek-inc.github.io/lxc-ui/latest" {
+		t.Fatalf("release site %s, %s", e.ReleaseBase, e.LatestURL)
+	}
+	if len(e.ReleaseKeys) == 0 || e.ReleaseKeys[0].Fingerprint() != release.Trusted()[0].Fingerprint() {
+		t.Fatal("the built-in release key is not trusted")
+	}
+	tr, ok := e.HTTP.Transport.(*http.Transport)
+	if !ok || tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS13 || !slices.Equal(tr.TLSClientConfig.CurvePreferences, pqtls.Groups) {
+		t.Fatalf("the outside-world client is not post-quantum only: %#v", e.HTTP.Transport)
 	}
 }
 

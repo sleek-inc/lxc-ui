@@ -6,7 +6,9 @@
 #   scripts/release.sh v0.2.3
 #
 # SHA256SUMS lists every asset and also every file inside the kit archive,
-# so `lxc-uictl verify` can compare installed files one by one.
+# so `lxc-uictl verify` can compare installed files one by one. Its line
+# "<sha256 of 'vX.Y.Z\n'>  release" ties it to the tag. The release workflow
+# then signs it (internal/release/releasetool); this script does not.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -45,6 +47,7 @@ cp install.sh dist/install.sh
 {
 	(cd dist && sha256sum lxc-ui_linux_amd64 lxc-ui_linux_arm64 lxc-uictl_linux_amd64 lxc-uictl_linux_arm64 lxc-ui-kit.tar.gz install.sh)
 	find kit deploy -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+	printf '%s\n' "${tag}" | sha256sum | sed 's/-$/release/'
 } >dist/SHA256SUMS
 
 echo "release ${tag} is in dist/:"
