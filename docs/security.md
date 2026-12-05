@@ -15,6 +15,20 @@ browser ── Cloudflare Access ── cloudflared ── lxc-ui ────�
 - **The web app has no rights of its own.** It runs as user `lxcui` (no groups, no sudo, no shell) under a sandboxed systemd unit, and listens on the unix socket `/run/lxc-ui/http.sock` only. It is a single Go binary built from the standard library alone, with no `os/exec`.
 - **Cloudflare is the only door.** `cloudflared` dials out, so the host has no inbound port besides SSH. The app verifies the signature, issuer, audience and expiry of the `Cf-Access-Jwt-Assertion` token on every request, maps the email to exactly one project, and answers 403 to everything else.
 - **If the web app is taken over**, the attacker holds tenant certificates and nothing more. The daemon still refuses privileged containers, host paths, nesting and any other project.
+- **Every connection it makes is post-quantum.** See below.
+
+## Post-quantum key exchange and signed releases
+
+Traffic recorded today can be decrypted once a large quantum computer exists, so every network path lxc-ui owns uses a hybrid key exchange that combines a classical curve with ML-KEM (FIPS 203). A peer that cannot is refused; there is no classical fallback.
+
+| Path | How |
+|---|---|
+| Every TLS client in `lxc-ui` and `lxc-uictl`: the Incus API on loopback (which is why Incus 7.0 or newer is required), Access's signing keys, the Cloudflare API, the public hostname (verify), release downloads | TLS 1.3 only, key exchange X25519MLKEM768, SecP256r1MLKEM768 or SecP384r1MLKEM1024 only (`internal/pqtls`). A second check after each handshake refuses anything else, whatever a later Go defaults to. |
+| The tunnel to Cloudflare | `cloudflared` runs with `--protocol quic --post-quantum`, and its config says the same: QUIC over outbound UDP 7844 with hybrid ML-KEM, no fallback to HTTP/2 or to a classical exchange. The verify check on the Access redirect fails when the unit differs from the release, has a drop-in, or the config does not demand this. |
+| Tailscale | 1.106 or newer, whose WireGuard handshake adds ML-KEM-768 (below). |
+| Releases | Served from GitHub Pages, which negotiates X25519MLKEM768; `github.com` does not. `SHA256SUMS` is signed with ML-DSA-87 and with Ed25519, and both must verify. `lxc-uictl upgrade` checks both with Go's implementation; `install.sh` checks both with OpenSSL 3.5 or newer, and the Ed25519 one alone, saying so, on OpenSSL 3.0. See [docs/release-interface.md](release-interface.md). |
+
+What this does not cover: Cloudflare Access signs its login tokens with RS256 and serves the browser a classical certificate; the browser's own TLS to Cloudflare is the browser's choice; Debian's and Ubuntu's package signatures (apt, Zabbly, Cloudflare's repository) are classical.
 
 ## What verify checks
 
@@ -22,11 +36,11 @@ browser ── Cloudflare Access ── cloudflared ── lxc-ui ────�
 
 | Group | Checks |
 |---|---|
-| Edge | No TCP listener outside loopback except sshd and, when Tailscale runs, its peer API (see below). `lxc-ui.service` owns no TCP socket. nftables input policy is drop. The hostname without a session redirects to Access. |
+| Edge | No TCP listener outside loopback except sshd and, when Tailscale runs, its peer API (see below). `lxc-ui.service` owns no TCP socket. nftables input policy is drop. The hostname without a session redirects to Access, reached over post-quantum TLS through a tunnel configured post-quantum only. |
 | Identity | A request with no JWT, with a JWT signed by an unknown key, and with only an email header each get 403. |
 | Privilege | `lxcui` has no groups, no sudo rule, no login shell. `http.sock` is 0660 `lxcui:cloudflared`. The Incus API is bound to 127.0.0.1 only. The systemd sandbox matches the release. |
 | Tenancy | Two throwaway projects are built the way tenants are; one's certificate cannot read the other's container, create a privileged container, or attach host path `/`. Every tenant project is restricted. No two containers share a uid range. |
-| Supply chain | Both binaries match the release manifest and embed no third-party module. The installed kit matches the release manifest. |
+| Supply chain | Both binaries match the release manifest and embed no third-party module. The installed kit matches the release manifest. The manifest itself was checked against its two signatures when it was downloaded. |
 
 ### Tailscale
 

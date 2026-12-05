@@ -23,6 +23,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sleek-inc/lxc-ui/internal/pqtls"
 )
 
 const (
@@ -104,18 +106,20 @@ func NewTLS(base string, serverCertPEM []byte, cert tls.Certificate) (*API, erro
 	if err != nil {
 		return nil, fmt.Errorf("incus: pinned server certificate: %v", err)
 	}
-	cfg := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		// Chain verification is replaced by an exact match on the leaf.
-		// VerifyConnection runs on every handshake, resumed ones included.
-		InsecureSkipVerify: true,
-		VerifyConnection: func(cs tls.ConnectionState) error {
-			if len(cs.PeerCertificates) == 0 || !bytes.Equal(cs.PeerCertificates[0].Raw, pinned.Raw) {
-				return errors.New("incus: the daemon presented a certificate other than the pinned one")
-			}
-			return nil
-		},
+	// TLS 1.3 with hybrid ML-KEM key exchange only, like every other client.
+	cfg := pqtls.Config()
+	cfg.Certificates = []tls.Certificate{cert}
+	// Chain verification is replaced by an exact match on the leaf.
+	// VerifyConnection runs on every handshake, resumed ones included.
+	cfg.InsecureSkipVerify = true
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		if err := pqtls.Check(cs); err != nil {
+			return fmt.Errorf("incus: %w", err)
+		}
+		if len(cs.PeerCertificates) == 0 || !bytes.Equal(cs.PeerCertificates[0].Raw, pinned.Raw) {
+			return errors.New("incus: the daemon presented a certificate other than the pinned one")
+		}
+		return nil
 	}
 	tr := &http.Transport{
 		TLSClientConfig:     cfg,

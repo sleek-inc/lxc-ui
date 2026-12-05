@@ -24,17 +24,22 @@ import (
 	"github.com/sleek-inc/lxc-ui/internal/config"
 	"github.com/sleek-inc/lxc-ui/internal/incus"
 	"github.com/sleek-inc/lxc-ui/internal/lan"
+	"github.com/sleek-inc/lxc-ui/internal/pqtls"
+	"github.com/sleek-inc/lxc-ui/internal/release"
 )
 
 // Fixed names on an installed machine.
 const (
-	AppUser       = "lxcui"
-	TunnelUser    = "cloudflared"
-	AppUnit       = "lxc-ui.service"
-	SocketUnit    = "lxc-ui.socket"
-	TunnelUnit    = "cloudflared-lxc-ui.service"
-	Repo          = "sleek-inc/lxc-ui"
-	Module        = "github.com/sleek-inc/lxc-ui"
+	AppUser    = "lxcui"
+	TunnelUser = "cloudflared"
+	AppUnit    = "lxc-ui.service"
+	SocketUnit = "lxc-ui.socket"
+	TunnelUnit = "cloudflared-lxc-ui.service"
+	Repo       = "sleek-inc/lxc-ui"
+	Module     = "github.com/sleek-inc/lxc-ui"
+	// ReleaseSite is the GitHub Pages site that serves signed releases.
+	// docs/release-interface.md describes its layout.
+	ReleaseSite   = "https://sleek-inc.github.io/lxc-ui"
 	IncusAPIAddr  = "127.0.0.1:8443"
 	TunnelMetrics = "127.0.0.1:20241"
 	// TailscaleUnit and TailscaleIface are tailscaled's systemd unit and
@@ -92,8 +97,9 @@ type Env struct {
 	// Euid is the effective uid. Changing commands need 0.
 	Euid int
 
-	// HTTP is the client for the outside world: GitHub, Cloudflare and the
-	// public hostname.
+	// HTTP is the client for the outside world: the release site,
+	// Cloudflare and the public hostname. On a real machine it does TLS 1.3
+	// with hybrid ML-KEM key exchange and nothing else (internal/pqtls).
 	HTTP *http.Client
 	// Chains reads the live nftables base chains.
 	Chains func() ([]Chain, error)
@@ -102,8 +108,11 @@ type Env struct {
 	// IncusURL is where tenant certificates connect. Tests point it at the
 	// fake daemon; a real machine uses https://127.0.0.1:8443.
 	IncusURL string
-	// ReleaseBase and APIBase locate release files and GitHub's API.
-	ReleaseBase, APIBase string
+	// ReleaseBase is where release directories are (ReleaseBase/vX.Y.Z/…),
+	// and LatestURL the file naming the newest release.
+	ReleaseBase, LatestURL string
+	// ReleaseKeys are the keys a release manifest must be signed with.
+	ReleaseKeys []release.Key
 	// CloudflareAPI is the Cloudflare v4 API base.
 	CloudflareAPI string
 	// Arch is the machine architecture in Go's naming.
@@ -121,10 +130,11 @@ type Env struct {
 func NewEnv(version string) *Env {
 	return &Env{
 		Root: "/", Version: version, Stdout: os.Stdout, Stderr: os.Stderr, Now: time.Now, Sleep: time.Sleep, Getenv: os.Getenv, Euid: os.Geteuid(),
-		HTTP: &http.Client{Timeout: 60 * time.Second}, Chains: netlinkChains, Signal: syscall.Kill,
+		HTTP: pqtls.Client(60 * time.Second), Chains: netlinkChains, Signal: syscall.Kill,
 		IncusURL:      config.DefaultIncus,
-		ReleaseBase:   "https://github.com/" + Repo + "/releases/download",
-		APIBase:       "https://api.github.com/repos/" + Repo,
+		ReleaseBase:   ReleaseSite + "/releases",
+		LatestURL:     ReleaseSite + "/latest",
+		ReleaseKeys:   release.Trusted(),
 		CloudflareAPI: "https://api.cloudflare.com/client/v4",
 		Arch:          runtime.GOARCH,
 		Links:         newRtnl(lan.Shim),

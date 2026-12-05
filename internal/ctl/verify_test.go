@@ -172,6 +172,21 @@ func TestEachCheckCatchesItsSabotage(t *testing.T) {
 		{"hostname serves without Access", func(m *machine) {
 			m.edge.Store(http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("hello")) })))
 		}, []string{cAccess}, "answered 200"},
+		{"tunnel may fall back to HTTP/2", func(m *machine) {
+			m.write(pathTunnelDir+"/config.yml", strings.Replace(tunnelCfg, "protocol: quic", "protocol: auto", 1), 0o644)
+		}, []string{cAccess}, `want "protocol: quic" once`},
+		{"tunnel without post-quantum", func(m *machine) {
+			m.write(pathTunnelDir+"/config.yml", strings.Replace(tunnelCfg, "post-quantum: true\n", "", 1), 0o644)
+		}, []string{cAccess}, `want "post-quantum: true" once`},
+		{"tunnel config switched back further down", func(m *machine) {
+			m.write(pathTunnelDir+"/config.yml", tunnelCfg+"post-quantum: false\n", 0o644)
+		}, []string{cAccess}, "more than once"},
+		{"tunnel unit edited", func(m *machine) {
+			m.write(pathUnits+"/"+TunnelUnit, strings.Replace(unitTunnel, " --protocol quic --post-quantum", "", 1), 0o644)
+		}, []string{cAccess}, "differs from the release"},
+		{"tunnel unit overridden by a drop-in", func(m *machine) {
+			m.write("/etc/systemd/system/"+TunnelUnit+".d/override.conf", "[Service]\nExecStart=\nExecStart=/usr/bin/cloudflared tunnel run\n", 0o644)
+		}, []string{cAccess}, "override.conf"},
 		{"hostname redirects somewhere else", func(m *machine) {
 			m.edge.Store(http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, "https://login.evil.example/", http.StatusFound)
@@ -296,7 +311,7 @@ func TestEachCheckCatchesItsSabotage(t *testing.T) {
 			f.WriteString("patched")
 			f.Close()
 		}, []string{cBinary}, pathCtl + " has sha256"},
-		{"manifest missing", func(m *machine) { os.Remove(m.path(pathManifest)) }, []string{cBinary, cKit, cSandbox}, "cannot read the release manifest"},
+		{"manifest missing", func(m *machine) { os.Remove(m.path(pathManifest)) }, []string{cBinary, cKit, cSandbox, cAccess}, "cannot read the release manifest"},
 		{"binary is not a Go program", func(m *machine) {
 			m.write(pathApp, "#!/bin/sh\nexec nc -l 80\n", 0o755)
 			m.writeManifest()

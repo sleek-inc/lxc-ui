@@ -1,18 +1,26 @@
 name: release
 
-# Pushing a tag vX.Y.Z builds that release and publishes the binaries, the
-# kit archive and SHA256SUMS. scripts/release.sh refuses a tag that install.sh
-# is not pinned to, so the installer at a tag always installs that tag.
+# Pushing a tag vX.Y.Z builds that release, signs its manifest, publishes the
+# binaries, the kit archive, SHA256SUMS and the two signatures as a GitHub
+# release, then rebuilds the GitHub Pages release site that installers and
+# lxc-uictl upgrade download from. scripts/release.sh refuses a tag that
+# install.sh is not pinned to, so the installer at a tag always installs
+# that tag.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
     runs-on: ubuntu-24.04
+    # The signing key is a secret of this environment. Restrict the
+    # environment to tags matching v*.*.* in the repository settings.
+    environment: release
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,6 +43,14 @@ jobs:
       - name: Build with -trimpath and write SHA256SUMS
         run: scripts/release.sh "${GITHUB_REF_NAME}"
 
+      # ML-DSA-87 and Ed25519 over SHA256SUMS. The tool then verifies the
+      # signatures with the keys built into lxc-uictl and install.sh, so a
+      # secret that does not match them stops the release here.
+      - name: Sign SHA256SUMS
+        env:
+          LXCUI_RELEASE_SIGNING_KEY: ${{ secrets.LXCUI_RELEASE_SIGNING_KEY }}
+        run: go run ./internal/release/releasetool sign "${GITHUB_REF_NAME}" dist
+
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,4 +58,13 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --repo "${GITHUB_REPOSITORY}" --verify-tag --title "lxc-ui ${GITHUB_REF_NAME}" \
             --notes "Install with: curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_REF_NAME}/install.sh | sudo bash
-          SHA256SUMS lists every asset and every file inside lxc-ui-kit.tar.gz. The installer and lxc-uictl upgrade check against it."
+          The installer and lxc-uictl upgrade download this release from https://sleek-inc.github.io/lxc-ui/releases/${GITHUB_REF_NAME}/ over TLS with hybrid ML-KEM key exchange.
+          SHA256SUMS lists every asset and every file inside lxc-ui-kit.tar.gz. It is signed with ML-DSA-87 (SHA256SUMS.mldsa87.sig) and Ed25519 (SHA256SUMS.ed25519.sig); see docs/release-interface.md."
+
+  pages:
+    needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

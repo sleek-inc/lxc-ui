@@ -32,14 +32,20 @@ has() { grep -qF -- "$2" "$1"; }
 
 cat >/tmp/overrides.sh <<'OV'
 # Unless LXCUI_LIVE_PUBLISHED=1, the release files come from the local build
-# instead of GitHub. verify_release, the SHA-256 check, is the real one
-# either way.
-[[ "${LXCUI_LIVE_PUBLISHED:-}" == 1 ]] || download_release() {
-	WORK="$(mktemp -d)"
-	cp /repo/dist/* "${WORK}/"
-	verify_release "${WORK}" "${ARCH}" || die "release ${LXCUI_TAG} failed its SHA-256 check. Nothing from it was installed."
-	ok "release ${LXCUI_TAG}: SHA-256 of both binaries and every kit file matches the release manifest"
-}
+# instead of the release site, signed by run.sh with a throwaway key that the
+# installer is told to trust. verify_release, the signature and SHA-256
+# check, is the real one either way.
+if [[ "${LXCUI_LIVE_PUBLISHED:-}" != 1 ]]; then
+	RELEASE_MLDSA87_PUB="$(base64 -w0 /keys/release-mldsa87.pub)"
+	RELEASE_ED25519_PUB="$(base64 -w0 /keys/release-ed25519.pub)"
+	download_release() {
+		WORK="$(mktemp -d)"
+		cp /repo/dist/* "${WORK}/"
+		verify_release "${WORK}" "${ARCH}" || die "release ${LXCUI_TAG} failed its signature or SHA-256 check. Nothing from it was installed."
+		ok "release ${LXCUI_TAG}: manifest signed (${SIG_CHECKED} verified)"
+		ok "release ${LXCUI_TAG}: SHA-256 of both binaries and every kit file matches the release manifest"
+	}
+fi
 # The tunnel cannot connect without a Cloudflare account. Every other
 # systemctl call is the real one.
 systemctl() {
@@ -65,7 +71,7 @@ cat >/etc/lxc-ui/config.json <<'CFG'
   "memory_options": ["512MiB", "1GiB", "2GiB", "4GiB"]
 }
 CFG
-echo "tunnel: stand-in" >/etc/cloudflared/config.yml
+printf 'tunnel: stand-in\nprotocol: quic\npost-quantum: true\n' >/etc/cloudflared/config.yml
 
 installer() { bash -c 'source /repo/install.sh; source /tmp/overrides.sh; trap cleanup EXIT; main' >"$1" 2>&1; }
 verify() { lxc-uictl verify >"$1" 2>&1; }
@@ -104,19 +110,24 @@ grep -E '^\[[1-7]/7\]|^  (changed|note) |stood in for|install failed|NOT complet
 if [[ "${LXCUI_LIVE_PUBLISHED:-}" == 1 ]]; then
 	tag="$(sed -n 's/^LXCUI_TAG="\(.*\)"$/\1/p' /repo/install.sh)"
 	arch="$(dpkg --print-architecture)"
-	curl -fsSL -o /tmp/published.sums "https://github.com/sleek-inc/lxc-ui/releases/download/${tag}/SHA256SUMS"
-	check "the installed lxc-ui is the binary GitHub published for ${tag}" is "$(sha256sum /usr/local/bin/lxc-ui | cut -c1-64)" "$(sed -n "s/  lxc-ui_linux_${arch}\$//p" /tmp/published.sums)"
+	curl -fsSL -o /tmp/published.sums "https://sleek-inc.github.io/lxc-ui/releases/${tag}/SHA256SUMS"
+	check "the installed lxc-ui is the binary the release site publishes for ${tag}" is "$(sha256sum /usr/local/bin/lxc-ui | cut -c1-64)" "$(sed -n "s/  lxc-ui_linux_${arch}\$//p" /tmp/published.sums)"
 	check "the installed lxc-uictl is the published one too" is "$(sha256sum /usr/local/sbin/lxc-uictl | cut -c1-64)" "$(sed -n "s/  lxc-uictl_linux_${arch}\$//p" /tmp/published.sums)"
 	check "the published manifest is the one built from this tree" cmp -s /tmp/published.sums /repo/dist/SHA256SUMS
 	check "the install.sh at the pinned URL is this install.sh" bash -c 'curl -fsSL "https://raw.githubusercontent.com/sleek-inc/lxc-ui/$1/install.sh" | cmp -s - /repo/install.sh' _ "${tag}"
 	lxc-uictl upgrade --check >/tmp/upgrade.log 2>&1
-	check "lxc-uictl upgrade --check finds ${tag} on GitHub, verifies it, and has nothing to do" bash -c 'grep -q "installed  $1" /tmp/upgrade.log && grep -q "latest     $1" /tmp/upgrade.log && grep -q "matches release manifest" /tmp/upgrade.log && grep -q "already runs $1" /tmp/upgrade.log' _ "${tag}"
+	check "lxc-uictl upgrade --check finds ${tag} on the release site, verifies its signatures, and has nothing to do" bash -c 'grep -q "installed  $1" /tmp/upgrade.log && grep -q "latest     $1" /tmp/upgrade.log && grep -q "matches release manifest" /tmp/upgrade.log && grep -q "already runs $1" /tmp/upgrade.log' _ "${tag}"
 fi
 check "systemd-resolved was told to keep LLMNR and mDNS off" bash -c 'grep -qx "LLMNR=no" "$1" && grep -qx "MulticastDNS=no" "$1"' _ /etc/systemd/resolved.conf.d/lxc-ui.conf
 check "it is still running, and nothing answers LLMNR on ${OWN_IP}:5355 (before: ${LLMNR_WAS})" bash -c 'systemctl is-active --quiet systemd-resolved.service && ! timeout 3 bash -c "exec 3<>/dev/tcp/$1/5355" 2>/dev/null' _ "${OWN_IP}"
 check "names still resolve" getent hosts pkg.cloudflare.com
 check "all seven phases ran, in order" is "$(sed -n 's|^\[\([1-7]\)/7\].*|\1|p' /tmp/first.log | tr -d '\n')" 1234567
 check "the release passed its SHA-256 check" has /tmp/first.log "matches the release manifest"
+if openssl list -signature-algorithms 2>/dev/null | grep -q ML-DSA-87; then
+	check "both release signatures were checked (OpenSSL $(openssl version | cut -d' ' -f2))" has /tmp/first.log "ML-DSA-87 and Ed25519 signatures verified"
+else
+	check "the Ed25519 signature was checked, and the installer says ML-DSA-87 was not (OpenSSL $(openssl version | cut -d' ' -f2))" has /tmp/first.log "cannot check ML-DSA-87"
+fi
 check "cloudflared came from the repository with the pinned key" has /tmp/first.log "installed cloudflared from pkg.cloudflare.com"
 check "verify: 18 passed; only the Access redirect, which needs Cloudflare, fails" only_access_fails /tmp/first.log
 check "so the installer says the install is not complete and exits non-zero" test "${st}" -eq 1 -a "$(grep -c 'The install is NOT complete' /tmp/first.log)" -eq 1

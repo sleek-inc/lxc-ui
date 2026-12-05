@@ -2,7 +2,7 @@
 #
 # lxc-ui installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.2.3/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.3.0/install.sh | sudo bash
 #
 # This script is pinned to one release tag and installs exactly that release.
 # It is idempotent: every step looks at the machine first and changes only
@@ -28,9 +28,68 @@
 set -euo pipefail
 umask 022
 
-LXCUI_TAG="v0.2.3"
+LXCUI_TAG="v0.3.0"
 LXCUI_REPO="sleek-inc/lxc-ui"
-RELEASE_URL="https://github.com/${LXCUI_REPO}/releases/download/${LXCUI_TAG}"
+# Releases come from GitHub Pages, which does hybrid ML-KEM key exchange
+# (github.com does not). docs/release-interface.md describes the site.
+RELEASE_URL="https://sleek-inc.github.io/lxc-ui/releases/${LXCUI_TAG}"
+
+# The release signing keys, raw and base64-encoded: ML-DSA-87 (FIPS 204) and
+# Ed25519. SHA256SUMS carries a signature by each, and both must verify.
+# These are the bytes of internal/release/keys/, which lxc-uictl embeds.
+RELEASE_SIG_CONTEXT="sleek-inc/release/v1"
+RELEASE_ED25519_PUB="LpIrqn6YbL8Jjexi779vB484RsWutgtrQ94mwoyDNmo="
+RELEASE_MLDSA87_PUB="
+M2h7xEZwUzTDipnLzjP7CcS48Hs7juavV9PsGOGBOHJ7sUu3kDD/z3npzNA5digHPSJ5oi5taTy6
+oLN46gp1RjMnXNg5fEnEgmJrn4HSAJ/SLWGwNjW6GF0AWYB2XcNMLeZTaFgl4q8nyviZRH2NvHJ8
+qVJVFQZsi+yFf3+RBN8WggfdNZ+fgtBlqSukMywtaPKAiGzBVureIp+Zwr8uXKzhF+7eR3edxnEp
+2xu0JYZGuBphX25br4d9GeFFXvhJzarhS9muWZBn4EeMnVy75+f9tGqm24f0p9mR09f0itGsgn4B
+dcnhXzwl8nmZf9sFkNJM8g+LqBoaw8sIIVrvShea35e01OMfD26sHEmd7xOxba0vcr4yfdjXw7CZ
+kFCTOq+1EED2HWSmss9KcFLt5sBIY7pW5EuFOCsALQFulBmDUXujs9zVWMt9+X40onBMRshZPMX7
+dhsiPpLZ5k3OlC+L4/yL52S1Sre0UaEp91Tn8FHBaxQyBqIohVXKwnXKuVEo2j61d232VHQ4t2k7
+QNC/3Vvrd36Ua05JpDP4Ef02gF6EKQNDz3kl2shwl3kGpR+oU6L0B1mtXUZbh62XL6aRT9ReWl0y
+XJw30zimzpD3iWEavGOQnOlATxmp98oTgr0R8QW2gvtWU+bZYz9CwYliCZNnSjs7Od3YlYbToQx2
+hv7X/qlUOGfHJDredfKyAzvHUpaNp47SaCd6hKxSx+GIylEvaNd+H85CI0NbbSiXMgYwmCFmURgV
+eVBGYmULPUjziy4V7OUSTNPzhOzZAm2+Y9Kb0HufdtyDuCZLvOug8YqENOiyqoZb7CIGhrHfGa8Y
+1arFYEXWd9ifJOPTYy02O5xUN6iyfKr59ztaETx8KhrWWbsDYiMLsNfVNip6cCoNtSy6YzY45hbV
+U6MrClkFRjoG37RaN2qPCXrC9TFMGtGWTUw8maN2xOyPaJdl5N5dbKOHsK/EfIKAJClqULKpH7lc
+W1k5GuZ/TDBaawMJww6fBh3Qj9GzlWHkTrlaC+xzmRQP0n7AeczDDTjpMw9iBTgZeel8fqN/4rmR
+7mqqmTW4g5CCZyXf6cjeCbb0O59kZcaEvs85IjfyuNFugzfedHmn00pbvL3BambES5FXhmk9qk6s
+h54JqipfJFosVVnnrdYd/jULmLsFPcZJS0FLxqQZKM6cyUBs5yi1cR/ohCJFe2zXZr18sPqQWTvj
+Elih8LfSlYvN53VtDpuktxqwXpFdfnhpXbueoFjIEJt/bEptfuTPVannhklNPVQ9WOgmO/2TobzN
+c6ShSXD7bBq8H2khQu/9dFXq2/5Fu5dYMGrVv9p9Lq/LtdRjqgKgApponAsOVtu9yP4n22iyyvDX
+V9i4EeMFk8uHCeYHHDenu4NqssExHXIEXYoYvmayfp+YRmbn2jtnOotpRKo6meqQpmz5JAXcBBEP
+1b+IXOIqxXToB5Q6Xpy4Tw9yux/D2eEtb/UyyLfpwBv4yAOn4mUavwboNJI9rRDNN+6JLwQqOigV
+WWIWei1FMpfGZwRdyfWs+SuChbyu1mELJkHrhTQcBQ5/S3LIVEI8h9MwYACWEZlSS1QnloV4gLyp
+r58eHs7uiCkLPb4pQ6J+UON4hacO6qqpKOWQHM7cXsrdZBw63SMS6mu3RN/8zorPQaJ8Y/Y2TfRe
+Eyy3kit3eRC0c5juUxxeQplBp0KKDvOhx61HEhT95K0y3/L7otWnYgv2uJJca0y9pjhhJA77zfYh
+CTXIXtu+/FrUY/zLdJ76ISaNeyMIy37QQQ3FttnpWNEt8RZ8xyfOZl3dLe+4PRtksiX4Bk9RpteI
+LpTsfMZr5NBkVe9T6mumQFEinpg9NOWBisdh8gSrkELaTa31aeEsH/O7xdYywtA10t7MWEajFZPE
+ljr9G+kKpjvQMz1aIIEK0BMtSZwJuhyUE++ka0l/LSBd7lfqP3/N8hk8yZA7uRMaV61hsefCXZc4
+CIERpQAzDBoZbOsfJdeJQ+v2GSh/7PEiVIf7Ltjvz/ELks+D5s1in948mYfx3tZuTz1ozrK8Axdr
+IgEk4Z0dtBf9gDWggzAZyExXvY/CW9G8zv6Jl8lyGXdfUyRbe/3af/7nXML6y11fnsi3OPWsFkDe
+KMMp7QZaXHUu+EGeJmvz5z2myUBmBU8Gt54dkfbaVt+2KzootI+HvSFDiL/rKL7x7LuUkxY6bFz+
+ekptd2xNY6yoY95HyfQlLx3EMWujG13SFfwL1TG9egDNDaIkgEcI+LA5IS4UOykSU6kcn2rqlrnD
+LqPLiD+zPpII0hLZRTerNoNhh49J3MmuUnBFKlstUMzcpl9rrmJ+PNmvvvkMBFwSLcXYEFQnnr2R
+Jqf/l+nYcCJRYzC9b1itT+5RJHZ7DnU60DGJqs3lV8ECfY7hMMwo2Jli/OmT0eHqKq+Sk5qKNJY0
+RylvcetBZo95/Bn0xXIKerRk3d6ZIS1Nav6GaH5Ha5bV90VBH6ldC2g+oDj1kn+MKHU310ai8jk6
+EJ2RFQa+jsTyV/Xs/wolSQ/EcsxSh8UcOfQrmjGppdpa94+76U+zsfvUHuSTs272B9kX9t0I93/E
+5/wfEeT2bFWx7NCQDaJZAUiNR6r+8OXhVSqUyI2lHtByF5nu35JdoYNIbqlh8ua7Kcih///BV/Id
+9F93VDs8t+ltHnHyjvOF3FCRF8O8Bf8xQm0/VsWIvix5oKfNHcIjklae3VTk3mCF4FPR1mEb9J/L
+bSDYxSBrnmoPT0A5X2jwsrtvEGExNBW1+lc2Mxr8e1a15tDLonv7xpCl5roBByQ2BCAYFG5dn6tA
+jccfkIP++ghEAiK+jrOt0FGK1Lm4gMQjFFl66OqyQJ2xBBMOWKJ4C57+Dr+uw7nPKUZm2Ufa/1W6
+k2BdjflV8zSCXp735nn8thwV3jZa3S6G0mFc/YoNB3ky4SqWVs95Xh2wQJv02oke2PImLsJ6Z8zP
+vaBdkeBYpUoJ6ksS2sRVTm6FkFSapr5QRdnhJ7zzCU/6YT2OaJs8IX5ZTtECQcUT0xaWmQo7T127
+r4V02DgXAirsxgGJW8KANheUCaJUUJsqyt2XahK2y4cy+GvCf8NkMj7OXQj8Lss+3bjfEVrqz/ar
+MG7Q7STp7xE7Mc37Iqs3i8SXg0zYKKXNQqCMSv1GXO0EEEMrW0p9I788wgMC2qhe3cegjYMia5zX
+rQR2swv/EAiRTkrmz7PZLH6yhzwtnihxWWDmGUe8iGt0VS97+TfuZiq46w4aHupqouI+M1Y8seXc
+yy3v4q/dMA6P0HBJmx/Q9q+IUZG16QAe0Lb4T3S2NcXVVfbZ0Zr1kr7Vp4I6q+1MdGLhgbYmlnyJ
+7P8EOOGtIrosJvnQ9aTmRXc4EMd1uiEr1+32opd3FS7jySRRQsOtWvWOLs6MtUzmUIxr2OyTgcTi
+ffoUfiDw33tVF9UgnLsXqrBee+++43Xrsqfu"
+# DER SubjectPublicKeyInfo headers that turn the raw keys into keys OpenSSL
+# reads (RFC 8410 for Ed25519, RFC 9881 for ML-DSA-87).
+SPKI_ED25519='\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'
+SPKI_MLDSA87='\x30\x82\x0a\x32\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03\x13\x03\x82\x0a\x21\x00'
 
 # Package signing keys, pinned by fingerprint. A key file that does not hold
 # exactly this key is refused.
@@ -213,9 +272,54 @@ install_if_changed() {
 	return 0
 }
 
-# verify_release DIR ARCH: check the three downloaded assets against the
-# release manifest, then every file inside the kit archive. Nothing from DIR
-# is installed unless this returns 0.
+# openssl_has_mldsa DER: whether this machine's OpenSSL reads an ML-DSA key.
+# OpenSSL 3.5 and newer do (Debian 13 ships 3.5); 3.0 does not (Ubuntu 24.04).
+openssl_has_mldsa() { openssl pkey -pubin -inform DER -in "$1" -noout >/dev/null 2>&1; }
+
+# verify_signatures DIR TAG: check that SHA256SUMS in DIR is the manifest of
+# TAG and is signed by the release keys above. Sets SIG_CHECKED to what was
+# checked. Like verify_release, every step checks its own status.
+SIG_CHECKED=""
+verify_signatures() {
+	local dir="$1" tag="$2" tagsum
+	if [[ ! -s "${dir}/SHA256SUMS.mldsa87.sig" || ! -s "${dir}/SHA256SUMS.ed25519.sig" ]]; then
+		echo "the release manifest is not signed" >&2
+		return 1
+	fi
+	have openssl || {
+		echo "openssl not found, so the release signature cannot be checked. Install it with: apt-get install openssl" >&2
+		return 1
+	}
+	# The manifest names its own tag, so an older signed release cannot be
+	# passed off as this one.
+	tagsum="$(printf '%s\n' "${tag}" | sha256sum | cut -c1-64)" || return 1
+	if [[ "$(grep -c '  release$' "${dir}/SHA256SUMS")" -ne 1 ]] || ! grep -qx "${tagsum}  release" "${dir}/SHA256SUMS"; then
+		echo "the release manifest is not the manifest of ${tag}" >&2
+		return 1
+	fi
+	{ printf '%b' "${SPKI_ED25519}" && base64 -d <<<"${RELEASE_ED25519_PUB}"; } >"${dir}/release-ed25519.der" || return 1
+	{ printf '%b' "${SPKI_MLDSA87}" && base64 -d <<<"${RELEASE_MLDSA87_PUB}"; } >"${dir}/release-mldsa87.der" || return 1
+	if openssl_has_mldsa "${dir}/release-mldsa87.der"; then
+		if ! openssl pkeyutl -verify -pubin -keyform DER -inkey "${dir}/release-mldsa87.der" -rawin -in "${dir}/SHA256SUMS" \
+			-sigfile "${dir}/SHA256SUMS.mldsa87.sig" -pkeyopt "context-string:${RELEASE_SIG_CONTEXT}" >/dev/null 2>&1; then
+			echo "the ML-DSA-87 signature on the release manifest does not verify" >&2
+			return 1
+		fi
+		SIG_CHECKED="ML-DSA-87 and Ed25519 signatures"
+	else
+		SIG_CHECKED="Ed25519 signature (this machine's $(openssl version | cut -d' ' -f1-2) cannot check ML-DSA-87; OpenSSL 3.5 or newer can)"
+	fi
+	if ! openssl pkeyutl -verify -pubin -keyform DER -inkey "${dir}/release-ed25519.der" -rawin -in "${dir}/SHA256SUMS" \
+		-sigfile "${dir}/SHA256SUMS.ed25519.sig" >/dev/null 2>&1; then
+		echo "the Ed25519 signature on the release manifest does not verify" >&2
+		return 1
+	fi
+	return 0
+}
+
+# verify_release DIR ARCH: check the signatures on the release manifest,
+# then the three downloaded assets against it, then every file inside the
+# kit archive. Nothing from DIR is installed unless this returns 0.
 #
 # Every step checks its own status. This function is called as
 # `verify_release … || die`, and in that position bash ignores `set -e` for
@@ -226,6 +330,7 @@ verify_release() {
 		echo "the release manifest is missing or empty" >&2
 		return 1
 	fi
+	verify_signatures "${dir}" "${LXCUI_TAG}" || return 1
 	grep -E "^[0-9a-f]{64}  (lxc-ui_linux_${arch}|lxc-uictl_linux_${arch}|lxc-ui-kit\.tar\.gz)\$" "${dir}/SHA256SUMS" >"${dir}/assets.sum" || true
 	if [[ "$(wc -l <"${dir}/assets.sum")" -ne 3 ]]; then
 		echo "the release manifest does not list the three assets for ${arch}" >&2
@@ -297,6 +402,7 @@ phase_preflight() {
 	have apt-get || die "apt-get not found."
 	have curl || die "curl not found. Install it with: apt-get install curl"
 	have sha256sum || die "sha256sum not found. Install it with: apt-get install coreutils"
+	have openssl || die "openssl not found; it checks the release signature. Install it with: apt-get install openssl"
 
 	for file in /etc/subuid /etc/subgid; do
 		state="$(subid_state "${ROOT}${file}")"
@@ -338,15 +444,34 @@ install_key() {
 # incus_package: the distribution's own package that carries the daemon, if
 # it has one. incus-base is Incus without the virtual machine stack, which
 # lxc-ui does not use.
+# INCUS_MIN_MAJOR: lxc-ui talks to the Incus API only over TLS with hybrid
+# ML-KEM key exchange. Incus 7.0 and newer negotiate it. Incus 6.0 does not:
+# Ubuntu 24.04's 6.0.0 is built with Go 1.22, which has no ML-KEM, and
+# Debian 13's 6.0.4 declares Go 1.23 in its go.mod, which turns Go's ML-KEM
+# off by default (checked 2026-12-05). So a distribution's own package is
+# used only when it is 7.0 or newer; otherwise Incus comes from Zabbly.
+INCUS_MIN_MAJOR=7
+
+# incus_major VERSION: the major version of a Debian version string such as
+# 1:7.0.2-debian13-1 or 6.0.4-2+deb13u12.
+incus_major() {
+	local v="${1#*:}"
+	v="${v%%.*}"
+	[[ "${v}" =~ ^[0-9]+$ ]] && printf '%s\n' "${v}"
+}
+
 incus_package() {
-	local pkg policy
+	local pkg policy major
 	for pkg in incus-base incus; do
 		# Captured first: piping into `grep -q` under pipefail fails when
 		# grep stops reading at the first match.
 		policy="$(apt-cache policy "${pkg}" 2>/dev/null || true)"
-		if [[ "${policy}" =~ Candidate:\ [0-9] ]]; then
-			printf '%s\n' "${pkg}"
-			return 0
+		if [[ "${policy}" =~ Candidate:\ ([0-9][^[:space:]]*) ]]; then
+			major="$(incus_major "${BASH_REMATCH[1]}")" || continue
+			if ((major >= INCUS_MIN_MAJOR)); then
+				printf '%s\n' "${pkg}"
+				return 0
+			fi
 		fi
 	done
 	return 1
@@ -354,7 +479,7 @@ incus_package() {
 
 phase_packages() {
 	phase 2 "Packages"
-	local missing=() codename dpkg_arch pkg had_incus=0 had_apparmor=0
+	local missing=() codename dpkg_arch pkg version major had_incus=0 had_apparmor=0
 	if have incus; then had_incus=1; fi
 	if have apparmor_parser; then had_apparmor=1; fi
 	have gpg || missing+=(gnupg)
@@ -379,11 +504,16 @@ phase_packages() {
 	if ((had_incus && !had_apparmor)); then INCUS_RESTART_WHY="AppArmor's tools were installed after it started"; fi
 
 	if have incus; then
-		ok "incus $(incus version 2>/dev/null | awk '/Client/ { print $NF }' || true)"
+		version="$(incus version 2>/dev/null | awk '/Client/ { print $NF }' || true)"
+		major="$(incus_major "${version}")" || major=0
+		if ((major < INCUS_MIN_MAJOR)); then
+			die "Incus ${version:-of unknown version} is installed. lxc-ui talks to Incus only over post-quantum TLS (hybrid ML-KEM), which Incus ${INCUS_MIN_MAJOR}.0 and newer negotiate and Incus 6.0 does not. Upgrade Incus to ${INCUS_MIN_MAJOR}.0 or newer, for example from https://pkgs.zabbly.com/incus/${ZABBLY_CHANNEL} (key ${ZABBLY_FPR}), then run the installer again."
+		fi
+		ok "incus ${version}"
 	else
 		if pkg="$(incus_package)"; then
 			apt_install "${pkg}"
-			did "installed ${pkg} from the distribution's own repository"
+			did "installed ${pkg} from the distribution's own repository (Incus ${INCUS_MIN_MAJOR}.0 or newer)"
 		else
 			codename="$(os_field VERSION_CODENAME)"
 			dpkg_arch="$(dpkg --print-architecture)"
@@ -500,11 +630,12 @@ ensure_dir() {
 download_release() {
 	local name
 	WORK="$(mktemp -d)"
-	for name in SHA256SUMS "lxc-ui_linux_${ARCH}" "lxc-uictl_linux_${ARCH}" lxc-ui-kit.tar.gz; do
+	for name in SHA256SUMS SHA256SUMS.mldsa87.sig SHA256SUMS.ed25519.sig "lxc-ui_linux_${ARCH}" "lxc-uictl_linux_${ARCH}" lxc-ui-kit.tar.gz; do
 		fetch "${RELEASE_URL}/${name}" "${WORK}/${name}" || die "could not download ${name} of release ${LXCUI_TAG}."
 	done
 	verify_release "${WORK}" "${ARCH}" ||
-		die "release ${LXCUI_TAG} failed its SHA-256 check. Nothing from it was installed."
+		die "release ${LXCUI_TAG} failed its signature or SHA-256 check. Nothing from it was installed."
+	ok "release ${LXCUI_TAG}: manifest signed (${SIG_CHECKED} verified)"
 	ok "release ${LXCUI_TAG}: SHA-256 of both binaries and every kit file matches the release manifest"
 }
 

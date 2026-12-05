@@ -22,7 +22,17 @@ TOKEN="cf-test-token-do-not-leak-0123456789"
 SB=""
 # Results are appended to a file so that checks made inside subshells count.
 RESULTS="$(mktemp)"
-trap 'rm -f "${RESULTS}"' EXIT
+# A throwaway release signing key, made by the same tool the release
+# workflow signs with. The tests trust it in place of the real one.
+KEYS="$(mktemp -d)"
+trap 'rm -rf "${RESULTS}" "${KEYS}"' EXIT
+TAG="$(sed -n 's/^LXCUI_TAG="\(.*\)"$/\1/p' install.sh)"
+go build -o "${KEYS}/releasetool" ./internal/release/releasetool || exit 1
+"${KEYS}/releasetool" keygen "${KEYS}/test" >/dev/null || exit 1
+"${KEYS}/releasetool" keygen "${KEYS}/stranger" >/dev/null || exit 1
+sign_release() { # sign_release DIR [KEYDIR]: sign DIR/SHA256SUMS as the release of ${TAG}
+	LXCUI_RELEASE_SIGNING_KEY="$(cat "${2:-${KEYS}/test}/signing-key")" "${KEYS}/releasetool" sign --test-key "${TAG}" "$1" >/dev/null
+}
 
 # ---- a scratch machine ----------------------------------------------------
 
@@ -60,7 +70,9 @@ UICTL
 	{
 		(cd "${rel}" && sha256sum lxc-ui_linux_amd64 lxc-uictl_linux_amd64 lxc-ui-kit.tar.gz)
 		(cd "${REPO}" && find kit deploy -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+		printf '%s\n' "${TAG}" | sha256sum | sed 's/-$/release/'
 	} >"${rel}/SHA256SUMS"
+	sign_release "${rel}"
 	printf '4EFC590696CB15B87C73A3AD82CC8797C838DCFD\n' >"${rel}/key.asc"
 	printf 'CC94B39C77AE7342A68B89628A682D308D4E5E73\n' >"${rel}/cloudflare-main.gpg"
 }
@@ -119,7 +131,8 @@ S
 # reader that stops at the first match breaks the pipe.
 echo "$2:"
 echo "  Installed: (none)"
-if grep -qx "$2" "${LXCUI_SB}/state/incus-candidate"; then echo "  Candidate: 6.0.4-2"; else echo "  Candidate: (none)"; fi
+candidate="$(cat "${LXCUI_SB}/state/incus-candidate-version" 2>/dev/null || echo 1:7.0.2-1)"
+if grep -qx "$2" "${LXCUI_SB}/state/incus-candidate"; then echo "  Candidate: ${candidate}"; else echo "  Candidate: (none)"; fi
 echo "  Version table:"
 for i in $(seq 1 20000); do echo "     6.0.4-2 500 http://deb.debian.org/debian trixie/main amd64 Packages ${i}"; done
 S
@@ -139,7 +152,7 @@ S
 echo "incus $*" >>"${LXCUI_SB}/calls.log"
 st="${LXCUI_SB}/state"
 case "$*" in
-"version") echo "Client version: 6.0.4" ;;
+"version") echo "Client version: $(cat "${st}/incus-version" 2>/dev/null || echo 7.0.2)" ;;
 "admin waitready"*) ;;
 "storage list --format csv") cat "${st}/pools" ;;
 "admin init --preseed") cat >"${st}/preseed.yaml"; echo "default,dir" >"${st}/pools"; echo "127.0.0.1:8443" >"${st}/https" ;;
@@ -212,6 +225,8 @@ load() {
 	set +e # the tests decide what a failure is
 	ROOT="${SB}/root"
 	PATH="${SB}/bin:${PATH}"
+	RELEASE_MLDSA87_PUB="$(base64 -w0 "${KEYS}/test/release-mldsa87.pub")"
+	RELEASE_ED25519_PUB="$(base64 -w0 "${KEYS}/test/release-ed25519.pub")"
 	is_root() { return 0; }
 	cgroup_fs() { cat "${SB}/state/cgroup" 2>/dev/null || echo cgroup2fs; }
 	own() { echo "chown $*" >>"${SB}/calls.log"; }
@@ -269,7 +284,7 @@ test_structure() {
 	check "LXCUI_TAG is a release tag" grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"${tag}"
 	check "the usage line names the same tag" has install.sh "raw.githubusercontent.com/sleek-inc/lxc-ui/${tag}/install.sh | sudo bash"
 	check "the README names the same tag" has README.md "raw.githubusercontent.com/sleek-inc/lxc-ui/${tag}/install.sh | sudo bash"
-	check "downloads come from that tag's release" has install.sh 'RELEASE_URL="https://github.com/${LXCUI_REPO}/releases/download/${LXCUI_TAG}"'
+	check "downloads come from that tag's release on the Pages site" has install.sh 'RELEASE_URL="https://sleek-inc.github.io/lxc-ui/releases/${LXCUI_TAG}"'
 	check "set -euo pipefail" has install.sh 'set -euo pipefail'
 	last="$(grep -v '^[[:space:]]*$' install.sh | tail -n 1)"
 	check "the last line is the only call to main" grep -q 'then main "\$@"; fi$' <<<"${last}"
@@ -408,6 +423,55 @@ test_verify_release() {
 		check "a missing unit file fails" fails verify_release "${SB}/dl" amd64
 	)
 	rm -rf "${SB}"
+}
+
+test_release_signatures() {
+	section "the release signatures"
+	sandbox
+	(
+		load
+		stage() { rm -rf "${SB}/dl" && cp -r "${SB}/release" "${SB}/dl"; }
+		mldsa=0
+		{ printf '%b' "${SPKI_MLDSA87}" && base64 -d <<<"${RELEASE_MLDSA87_PUB}"; } >"${SB}/probe.der"
+		openssl_has_mldsa "${SB}/probe.der" && mldsa=1
+
+		stage
+		check "a release signed by the trusted key passes" verify_signatures "${SB}/dl" "${TAG}"
+		if ((mldsa)); then
+			check "and both signatures were checked" is "${SIG_CHECKED}" "ML-DSA-87 and Ed25519 signatures"
+		else
+			check "this OpenSSL checks Ed25519 only, and says so" has <(echo "${SIG_CHECKED}") "cannot check ML-DSA-87"
+		fi
+		stage && rm "${SB}/dl/SHA256SUMS.mldsa87.sig"
+		check "a missing ML-DSA signature fails" fails verify_signatures "${SB}/dl" "${TAG}"
+		stage && rm "${SB}/dl/SHA256SUMS.ed25519.sig"
+		check "a missing Ed25519 signature fails" fails verify_signatures "${SB}/dl" "${TAG}"
+		stage && sign_release "${SB}/dl" "${KEYS}/stranger"
+		check "a release signed by another key fails" fails verify_signatures "${SB}/dl" "${TAG}"
+		stage && echo "0000000000000000000000000000000000000000000000000000000000000000  extra" >>"${SB}/dl/SHA256SUMS"
+		check "a manifest edited after signing fails" fails verify_signatures "${SB}/dl" "${TAG}"
+		stage && sed -i '/  release$/d' "${SB}/dl/SHA256SUMS" && { sign_release "${SB}/dl" 2>/dev/null || true; }
+		check "a signed manifest that names no tag fails" fails verify_signatures "${SB}/dl" "${TAG}"
+		stage
+		check "a signed manifest of another tag fails" fails verify_signatures "${SB}/dl" v9.9.9
+		if ((mldsa)); then
+			stage && cp "${SB}/release/SHA256SUMS.ed25519.sig" "${SB}/keep" && sign_release "${SB}/dl" "${KEYS}/stranger" && cp "${SB}/keep" "${SB}/dl/SHA256SUMS.ed25519.sig"
+			check "a good Ed25519 signature does not rescue a bad ML-DSA one" fails verify_signatures "${SB}/dl" "${TAG}"
+		fi
+		stage && cp "${SB}/release/SHA256SUMS.mldsa87.sig" "${SB}/keep" && sign_release "${SB}/dl" "${KEYS}/stranger" && cp "${SB}/keep" "${SB}/dl/SHA256SUMS.mldsa87.sig"
+		check "a good ML-DSA signature does not rescue a bad Ed25519 one" fails verify_signatures "${SB}/dl" "${TAG}"
+		stage && rm "${SB}/dl/SHA256SUMS.ed25519.sig"
+		check "verify_release checks the signatures first" fails verify_release "${SB}/dl" amd64
+	)
+	rm -rf "${SB}"
+	(
+		# shellcheck disable=SC1091
+		source "${REPO}/install.sh"
+		check "install.sh trusts lxc-uictl's ML-DSA-87 release key" is "$(base64 -d <<<"${RELEASE_MLDSA87_PUB}" | sha256sum)" "$(sha256sum <"${REPO}/internal/release/keys/release-mldsa87.pub")"
+		check "install.sh trusts lxc-uictl's Ed25519 release key" is "$(base64 -d <<<"${RELEASE_ED25519_PUB}" | sha256sum)" "$(sha256sum <"${REPO}/internal/release/keys/release-ed25519.pub")"
+		check "install.sh uses lxc-uictl's ML-DSA context string" is "${RELEASE_SIG_CONTEXT}" "$(sed -n 's/^\tContextString = "\(.*\)"$/\1/p' "${REPO}/internal/release/release.go")"
+		check "releases come from the Pages site" is "${RELEASE_URL}" "https://sleek-inc.github.io/lxc-ui/releases/${LXCUI_TAG}"
+	)
 }
 
 test_full_run() {
@@ -599,6 +663,26 @@ S
 	check "no SSH server: recorded as such" has "${SB}/calls.log" "lxc-uictl setup host --ssh-ports  --admin admin"
 	rm -rf "${SB}"
 
+	# Incus 6.0 cannot negotiate ML-KEM, and lxc-ui will not talk to it.
+	sandbox
+	echo "incus" >"${SB}/state/incus-candidate"
+	echo "6.0.4-2+deb13u12" >"${SB}/state/incus-candidate-version"
+	install_run
+	check "the distribution's Incus 6.0 is passed over" is "$(grep -cx 'apt-get install -y --no-install-recommends incus' "${SB}/calls.log" | head -1)" 1
+	check "for Zabbly's lts-7.0, under its pinned key" test -e "${SB}/root/etc/apt/sources.list.d/zabbly-incus-lts-7.0.sources"
+	check "and the install completes" has "${SB}/out.log" "every check passed"
+	rm -rf "${SB}"
+
+	sandbox
+	touch "${SB}/state/have-incus"
+	echo "6.0.4" >"${SB}/state/incus-version"
+	echo "default,dir" >"${SB}/state/pools"
+	install_run
+	check "an installed Incus 6.0 stops the install" is "$?" 1
+	check "and says why and what to do" has "${SB}/out.log" "Incus 6.0.4 is installed. lxc-ui talks to Incus only over post-quantum TLS"
+	check "before any user or file of lxc-ui exists" is "$(calls useradd)$(test -e "${SB}/root/usr/local/bin/lxc-ui" && echo y)" 0
+	rm -rf "${SB}"
+
 	sandbox
 	printf 'incus\nincus-base\n' >"${SB}/state/incus-candidate"
 	install_run
@@ -627,7 +711,7 @@ test_failures() {
 	echo "backdoor" >>"${SB}/release/lxc-ui_linux_amd64"
 	install_run
 	check "a release that fails its checksum exits non-zero" is "$?" 1
-	check "and says nothing was installed from it" has "${SB}/out.log" "failed its SHA-256 check. Nothing from it was installed."
+	check "and says nothing was installed from it" has "${SB}/out.log" "failed its signature or SHA-256 check. Nothing from it was installed."
 	check "no binary was installed" test ! -e "${SB}/root/usr/local/bin/lxc-ui"
 	check "no lxc-uictl was installed" test ! -e "${SB}/root/usr/local/sbin/lxc-uictl"
 	check "no unit was installed" test ! -e "${SB}/root/etc/systemd/system/lxc-ui.service"
@@ -721,7 +805,7 @@ test_failures() {
 	sandbox
 	unset LXCUI_HOSTNAME LXCUI_ADMIN_EMAIL CLOUDFLARE_API_TOKEN
 	if have_setsid; then
-		out="$(setsid -w bash -c "$(declare -f load install_run); REPO='${REPO}' SB='${SB}' LXCUI_SB='${SB}' SUDO_USER=admin; install_run; echo \$?")"
+		out="$(setsid -w bash -c "$(declare -f load install_run); REPO='${REPO}' SB='${SB}' LXCUI_SB='${SB}' KEYS='${KEYS}' SUDO_USER=admin; install_run; echo \$?")"
 		check "no terminal and no answers: exits non-zero" is "${out}" 1
 		check "it names the missing answer" has "${SB}/out.log" "LXCUI_HOSTNAME is not set and there is no terminal to ask on"
 		check "the Cloudflare step never ran" is "$(calls "edge apply")" 0
@@ -744,6 +828,7 @@ test_structure
 test_helpers
 test_key_pinning
 test_verify_release
+test_release_signatures
 test_full_run
 test_resolved_is_quietened
 test_native_incus_and_existing_engine

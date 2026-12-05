@@ -5,16 +5,16 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/sleek-inc/lxc-ui/internal/release"
 )
 
 const (
@@ -69,70 +69,23 @@ func (e *Env) fetch(ctx context.Context, url string, max int64) ([]byte, error) 
 	return b, nil
 }
 
-// latestTag names the newest release. GitHub's API answers first; when it
-// will not (its unauthenticated rate limit is 60 requests an hour per
-// address, shared by everything behind one NAT), the redirect that
-// github.com/<repo>/releases/latest answers with names the tag instead.
+// latestTag names the newest release: the release site's "latest" file
+// holds its tag on one line. The site is GitHub Pages, which does hybrid
+// ML-KEM key exchange; github.com and its API do not, so they are not asked.
 func (e *Env) latestTag(ctx context.Context) (string, error) {
-	tag, apiErr := e.latestFromAPI(ctx)
-	if apiErr == nil {
-		return tag, nil
-	}
-	tag, webErr := e.latestFromRedirect(ctx)
-	if webErr == nil {
-		return tag, nil
-	}
-	return "", fmt.Errorf("cannot find the latest release: GitHub's API: %v; the releases page: %v. "+
-		"Name the release instead: lxc-uictl upgrade --to vX.Y.Z", apiErr, webErr)
-}
-
-func (e *Env) latestFromAPI(ctx context.Context) (string, error) {
-	b, err := e.fetch(ctx, e.APIBase+"/releases/latest", maxSmall)
+	b, err := e.fetch(ctx, e.LatestURL, 64)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("cannot find the latest release: %v. Name the release instead: lxc-uictl upgrade --to vX.Y.Z", err)
 	}
-	var rel struct {
-		Tag string `json:"tag_name"`
-	}
-	if err := json.Unmarshal(b, &rel); err != nil || !validTag(rel.Tag) {
-		return "", fmt.Errorf("it named an unusable release tag %q", rel.Tag)
-	}
-	return rel.Tag, nil
-}
-
-// latestFromRedirect asks for releases/latest without following the
-// redirect, and reads the tag from where it points: …/releases/tag/vX.Y.Z.
-func (e *Env) latestFromRedirect(ctx context.Context) (string, error) {
-	url := strings.TrimSuffix(e.ReleaseBase, "/download") + "/latest"
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", "lxc-uictl")
-	c := *e.HTTP
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := c.Do(req)
-	if err != nil {
-		return "", err
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusMovedPermanently &&
-		resp.StatusCode != http.StatusSeeOther && resp.StatusCode != http.StatusTemporaryRedirect {
-		return "", fmt.Errorf("%s answered %s, not a redirect", url, resp.Status)
-	}
-	loc, err := resp.Location()
-	if err != nil {
-		return "", fmt.Errorf("%s redirected nowhere", url)
-	}
-	dir, tag := path.Split(loc.Path)
-	if !strings.HasSuffix(dir, "/tag/") || !validTag(tag) {
-		return "", fmt.Errorf("%s points at %s, which names no release tag", url, loc.Path)
+	tag := strings.TrimSuffix(string(b), "\n")
+	if !validTag(tag) {
+		return "", fmt.Errorf("cannot find the latest release: %s names no release tag. Name the release instead: lxc-uictl upgrade --to vX.Y.Z", e.LatestURL)
 	}
 	return tag, nil
 }
 
-// release is one downloaded and fully verified release.
-type release struct {
+// downloaded is one downloaded and fully verified release.
+type downloaded struct {
 	tag         string
 	manifest    Manifest
 	manifestRaw []byte
@@ -183,19 +136,33 @@ func unpackKit(tgz []byte, m Manifest) (map[string][]byte, error) {
 	return out, nil
 }
 
-// download fetches a release and checks every byte of it against the
-// release's own manifest before anything is written to disk.
-func (e *Env) download(ctx context.Context, tag string) (*release, error) {
+// download fetches a release, checks the signatures on its manifest, and
+// checks every byte of it against that manifest before anything is written
+// to disk.
+func (e *Env) download(ctx context.Context, tag string) (*downloaded, error) {
 	base := e.ReleaseBase + "/" + tag + "/"
-	raw, err := e.fetch(ctx, base+"SHA256SUMS", maxSmall)
+	raw, err := e.fetch(ctx, base+release.SumsName, maxSmall)
 	if err != nil {
 		return nil, err
+	}
+	// The manifest counts for nothing until both of its signatures verify
+	// under a release key built into this binary, and it names this tag.
+	mldsaSig, err := e.fetch(ctx, base+release.MLDSASigName, 64<<10)
+	if err != nil {
+		return nil, fmt.Errorf("release %s has no ML-DSA signature (releases before v0.3.0 are unsigned; install those with their own installer): %w", tag, err)
+	}
+	edSig, err := e.fetch(ctx, base+release.EdSigName, 64<<10)
+	if err != nil {
+		return nil, fmt.Errorf("release %s has no Ed25519 signature: %w", tag, err)
+	}
+	if err := release.Verify(e.ReleaseKeys, tag, raw, mldsaSig, edSig); err != nil {
+		return nil, fmt.Errorf("release %s: %w", tag, err)
 	}
 	m, err := ParseManifest(raw)
 	if err != nil {
 		return nil, fmt.Errorf("release %s: %w", tag, err)
 	}
-	r := &release{tag: tag, manifest: m, manifestRaw: raw}
+	r := &downloaded{tag: tag, manifest: m, manifestRaw: raw}
 	for name, dst := range map[string]*[]byte{"lxc-ui_linux_" + e.Arch: &r.app, "lxc-uictl_linux_" + e.Arch: &r.ctl} {
 		b, err := e.fetch(ctx, base+name, maxBinary)
 		if err != nil {
@@ -254,6 +221,7 @@ func (e *Env) upgrade(ctx context.Context, args []string) error {
 	}
 	e.printf("installed  %s\n", installed)
 	e.printf("%-10s %s\n", map[bool]string{true: "latest", false: "target"}[*to == ""], tag)
+	e.printf("signed     ML-DSA-87 and Ed25519 signatures on the manifest verified\n")
 	e.printf("sha256     %s  matches release manifest\n", short(rel.manifest["lxc-ui_linux_"+e.Arch]))
 	if *checkOnly {
 		if tag == installed {
@@ -268,7 +236,7 @@ func (e *Env) upgrade(ctx context.Context, args []string) error {
 	return e.logged("upgrade "+installed+" -> "+tag, e.apply(ctx, rel))
 }
 
-func (e *Env) apply(ctx context.Context, rel *release) error {
+func (e *Env) apply(ctx context.Context, rel *downloaded) error {
 	// The unit files and the firewall are the installer's. A release that
 	// changes them is installed by the installer, which can reload systemd.
 	old, err := e.manifest()

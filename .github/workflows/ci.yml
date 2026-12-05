@@ -49,9 +49,22 @@ jobs:
           scripts/release.sh "${tag}"
           diff "${RUNNER_TEMP}/first" dist/SHA256SUMS
 
-      # The installer's own SHA-256 check, run on the release just built.
+      # The installer's own signature and SHA-256 checks, run on the release
+      # just built and signed with a throwaway key. This runner's OpenSSL
+      # (3.0) checks the Ed25519 half; the live job on Debian 13 checks both.
       - name: Installer accepts the release it would download
-        run: bash -c 'source ./install.sh; verify_release dist amd64 && verify_release dist arm64'
+        run: |
+          tag="$(sed -n 's/^LXCUI_TAG="\(.*\)"$/\1/p' install.sh)"
+          go run ./internal/release/releasetool keygen "${RUNNER_TEMP}/key"
+          LXCUI_RELEASE_SIGNING_KEY="$(cat "${RUNNER_TEMP}/key/signing-key")" go run ./internal/release/releasetool sign --test-key "${tag}" dist
+          if go run ./internal/release/releasetool verify "${tag}" dist; then
+            echo "the real release key trusts a throwaway signature" >&2
+            exit 1
+          fi
+          KEY="${RUNNER_TEMP}/key" bash -c 'source ./install.sh
+            RELEASE_MLDSA87_PUB="$(base64 -w0 "${KEY}/release-mldsa87.pub")"
+            RELEASE_ED25519_PUB="$(base64 -w0 "${KEY}/release-ed25519.pub")"
+            verify_release dist amd64 && verify_release dist arm64 && echo "checked: ${SIG_CHECKED}"'
 
       # The firewall file is loaded into a throwaway network namespace, twice,
       # and read back through lxc-uictl's own netlink code.

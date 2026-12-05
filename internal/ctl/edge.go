@@ -309,6 +309,11 @@ tunnel: %s
 credentials-file: %s
 metrics: %s
 no-autoupdate: true
+# Post-quantum only: QUIC to Cloudflare's edge (outbound UDP 7844) with
+# hybrid ML-KEM key exchange, and no fallback to HTTP/2 or to a classical
+# key exchange.
+protocol: quic
+post-quantum: true
 ingress:
   - hostname: %s
     service: unix:%s

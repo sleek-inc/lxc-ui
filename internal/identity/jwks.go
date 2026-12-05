@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sleek-inc/lxc-ui/internal/pqtls"
 )
 
 const (
@@ -41,7 +43,9 @@ type JWKS struct {
 // NewJWKS reads keys from base + /cdn-cgi/access/certs. base is the issuer.
 func NewJWKS(base string, client *http.Client) *JWKS {
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+		// Access's key set is served by Cloudflare, which does hybrid
+		// ML-KEM; a key set fetched any other way is not fetched.
+		client = pqtls.Client(5 * time.Second)
 	}
 	return &JWKS{url: strings.TrimRight(base, "/") + certsPath, client: client, now: time.Now}
 }

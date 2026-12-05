@@ -10,7 +10,9 @@ Wants=network-online.target
 
 [Service]
 Type=notify
-ExecStart=/usr/bin/cloudflared tunnel --config /etc/cloudflared/config.yml run
+# Post-quantum only, also when config.yml is edited: QUIC (outbound UDP
+# 7844) with hybrid ML-KEM key exchange, no fallback to HTTP/2 or classical.
+ExecStart=/usr/bin/cloudflared tunnel --config /etc/cloudflared/config.yml --protocol quic --post-quantum run
 User=cloudflared
 Group=cloudflared
 Restart=on-failure

@@ -4,7 +4,8 @@
 
 ## Requirements
 
-- Debian 13 or Ubuntu 24.04, on x86_64 or aarch64, with systemd and cgroup v2. These two are what the installer is tested on, with the distribution's own Incus 6.0 packages. On Debian 12 and Ubuntu 22.04 the installer takes Incus from the Zabbly repository instead; that path checks the repository's signing key but has not been run end to end.
+- Debian 13 or Ubuntu 24.04, on x86_64 or aarch64, with systemd and cgroup v2. These two are what the installer is tested on. Debian 12 and Ubuntu 22.04 take the same path but have not been run end to end.
+- Incus 7.0 or newer. lxc-ui talks to the Incus API only over TLS with hybrid ML-KEM key exchange, which Incus 7.0 negotiates and Incus 6.0 does not (Ubuntu 24.04's 6.0.0 is built with Go 1.22; Debian 13's 6.0.4 has Go's ML-KEM switched off by its go.mod). The installer uses the distribution's own package only when it is 7.0 or newer, and otherwise installs Incus from Zabbly's `lts-7.0` repository under its pinned signing key. On a machine that already runs Incus 6.0 it stops before changing anything.
 - Root access through `sudo`.
 - A domain on Cloudflare with Zero Trust enabled (a team name chosen), and a hostname under it for the console.
 - A Cloudflare API token for the install. It is used once and stored nowhere. Create it under My Profile > API Tokens > Create Custom Token with:
@@ -32,7 +33,7 @@ It runs in seven phases:
 | 1 Preflight | Checks systemd, cgroup v2, architecture, distribution and free subuid ranges. Stops before changing anything if one is missing. |
 | 2 Packages | Incus, cloudflared and nftables from signed repositories whose keys are pinned by fingerprint. |
 | 3 Engine | `incus admin init --preseed` from a fixed YAML on a fresh machine; the API on `127.0.0.1:8443` either way. |
-| 4 App | Users `lxcui` and `cloudflared`, the two binaries after their SHA-256 matches, the systemd units. An existing account of either name is used only if it is a locked system account; a login user called `lxcui` stops the install. |
+| 4 App | Users `lxcui` and `cloudflared`, the two binaries after the release manifest's signatures verify and their SHA-256 matches it, the systemd units. An existing account of either name is used only if it is a locked system account; a login user called `lxcui` stops the install. |
 | 5 Edge | Firewall: inbound dropped, SSH kept on the port it had. LLMNR and mDNS switched off where systemd-resolved runs, so it stops listening on every address. Then, through the Cloudflare API: tunnel, Access policy and application, and the DNS record last, followed by a 60-second wait so nothing on the host looks the name up before it has spread. Last, the unix socket, once the app's config exists. |
 | 6 Claude Code kit | Skill, commands and auditor agent into `~/.claude` of the user who ran sudo. |
 | 7 Verify | `lxc-uictl verify`. One failed check makes the install exit non-zero. |
