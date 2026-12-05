@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	cListeners  = "No TCP listener outside loopback except sshd"
+	cListeners  = "No TCP listener outside loopback except sshd and Tailscale's peer API"
 	cAppSockets = "lxc-ui.service owns no TCP socket"
 	cFirewall   = "nftables input policy is drop"
 	cAccess     = "Hostname without a session redirects to Access"

@@ -69,7 +69,7 @@ type check struct {
 // checks is the suite. Every check asks the system a fixed question and
 // compares the answer with a fixed expectation. None of them asks the agent.
 var checks = []check{
-	{"edge", "No TCP listener outside loopback except sshd", (*verifier).edgeListeners},
+	{"edge", "No TCP listener outside loopback except sshd and Tailscale's peer API", (*verifier).edgeListeners},
 	{"edge", "lxc-ui.service owns no TCP socket", (*verifier).edgeAppSockets},
 	{"edge", "nftables input policy is drop", (*verifier).edgeFirewall},
 	{"edge", "Hostname without a session redirects to Access", (*verifier).edgeAccess},
@@ -238,6 +238,7 @@ func (v *verifier) edgeListeners() (bool, string) {
 	for _, p := range host.SSHPorts {
 		ssh[p] = true
 	}
+	ts := v.tailscaleVerdict(listeners, owners)
 	var open []string
 	for _, l := range listeners {
 		if l.Loopback() {
@@ -245,6 +246,12 @@ func (v *verifier) edgeListeners() (bool, string) {
 		}
 		who := owners[l.Inode]
 		if ssh[l.Port] && allNamed(who, "sshd", "systemd") {
+			continue
+		}
+		if allNamed(who, "tailscaled") {
+			if why, refused := ts.why[l.Inode]; refused {
+				open = append(open, fmt.Sprintf("%s (tailscaled, %s)", l, why))
+			}
 			continue
 		}
 		if l.Port == 53 && allNamed(who, "dnsmasq") {
@@ -258,8 +265,15 @@ func (v *verifier) edgeListeners() (bool, string) {
 		}
 		open = append(open, fmt.Sprintf("%s (%s)", l, commNames(who)))
 	}
+	var found []string
 	if len(open) > 0 {
-		return bad("found %s", strings.Join(open, ", "))
+		found = append(found, "found "+strings.Join(open, ", "))
+	}
+	if len(ts.problems) > 0 {
+		found = append(found, "Tailscale: "+strings.Join(ts.problems, "; "))
+	}
+	if len(found) > 0 {
+		return bad("%s", strings.Join(found, ". "))
 	}
 	return good()
 }

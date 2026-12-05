@@ -185,7 +185,12 @@ func rtnlDo(typ uint16, flags uint16, body []byte) error {
 // rtnlQuery sends one request and returns the payloads of the messages that
 // answer it, up to the kernel's acknowledgement or NLMSG_DONE.
 func rtnlQuery(typ uint16, flags uint16, body []byte) ([][]byte, error) {
-	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
+	return netlinkQuery(syscall.NETLINK_ROUTE, typ, flags, body)
+}
+
+// netlinkQuery is rtnlQuery on any netlink protocol.
+func netlinkQuery(proto int, typ uint16, flags uint16, body []byte) ([][]byte, error) {
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, proto)
 	if err != nil {
 		return nil, fmt.Errorf("netlink socket: %w", err)
 	}
