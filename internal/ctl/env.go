@@ -111,8 +111,13 @@ type Env struct {
 	// ReleaseBase is where release directories are (ReleaseBase/vX.Y.Z/…),
 	// and LatestURL the file naming the newest release.
 	ReleaseBase, LatestURL string
-	// ReleaseKeys are the keys a release manifest must be signed with.
+	// ReleaseKeys are the keys a release manifest must be signed with when
+	// no root is built in.
 	ReleaseKeys []release.Key
+	// Roots and Keyring: the root keys and the keyring built in. With a
+	// root, release keys come from the newest keyring (keyring.go).
+	Roots   []release.RootKey
+	Keyring *release.Keyring
 	// CloudflareAPI is the Cloudflare v4 API base.
 	CloudflareAPI string
 	// Arch is the machine architecture in Go's naming.
@@ -128,6 +133,14 @@ type Env struct {
 
 // NewEnv is the Env of the real machine.
 func NewEnv(version string) *Env {
+	roots, err := release.EmbeddedRoots()
+	if err != nil {
+		panic("lxc-uictl: built-in root: " + err.Error())
+	}
+	ring, err := release.EmbeddedKeyring()
+	if err != nil {
+		panic("lxc-uictl: built-in keyring: " + err.Error())
+	}
 	return &Env{
 		Root: "/", Version: version, Stdout: os.Stdout, Stderr: os.Stderr, Now: time.Now, Sleep: time.Sleep, Getenv: os.Getenv, Euid: os.Geteuid(),
 		HTTP: pqtls.Client(60 * time.Second), Chains: netlinkChains, Signal: syscall.Kill,
@@ -135,6 +148,8 @@ func NewEnv(version string) *Env {
 		ReleaseBase:   ReleaseSite + "/releases",
 		LatestURL:     ReleaseSite + "/latest",
 		ReleaseKeys:   release.Trusted(),
+		Roots:         roots,
+		Keyring:       ring,
 		CloudflareAPI: "https://api.cloudflare.com/client/v4",
 		Arch:          runtime.GOARCH,
 		Links:         newRtnl(lan.Shim),

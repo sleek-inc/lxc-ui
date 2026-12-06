@@ -146,7 +146,8 @@ func (e *Env) download(ctx context.Context, tag string) (*downloaded, error) {
 		return nil, err
 	}
 	// The manifest counts for nothing until both of its signatures verify
-	// under a release key built into this binary, and it names this tag.
+	// under a trusted release key, and it names this tag. With a root built
+	// in, the trusted keys are those of the newest root-signed keyring.
 	mldsaSig, err := e.fetch(ctx, base+release.MLDSASigName, 64<<10)
 	if err != nil {
 		return nil, fmt.Errorf("release %s has no ML-DSA signature (releases before v0.3.0 are unsigned; install those with their own installer): %w", tag, err)
@@ -155,7 +156,11 @@ func (e *Env) download(ctx context.Context, tag string) (*downloaded, error) {
 	if err != nil {
 		return nil, fmt.Errorf("release %s has no Ed25519 signature: %w", tag, err)
 	}
-	if err := release.Verify(e.ReleaseKeys, tag, raw, mldsaSig, edSig); err != nil {
+	keys, err := e.releaseKeys()
+	if err != nil {
+		return nil, err
+	}
+	if err := release.Verify(keys, tag, raw, mldsaSig, edSig); err != nil {
 		return nil, fmt.Errorf("release %s: %w", tag, err)
 	}
 	m, err := ParseManifest(raw)

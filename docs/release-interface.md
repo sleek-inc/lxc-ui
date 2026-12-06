@@ -18,6 +18,8 @@ used for downloads or for finding the latest release.
 | `https://sleek-inc.github.io/lxc-ui/install.sh` | The newest release's installer (the same file as under `releases/<tag>/`). |
 | `https://sleek-inc.github.io/lxc-ui/keys/release-mldsa87.pub` | The ML-DSA-87 release public key, raw (2592 bytes). For reference only. |
 | `https://sleek-inc.github.io/lxc-ui/keys/release-ed25519.pub` | The Ed25519 release public key, raw (32 bytes). For reference only. |
+| `https://sleek-inc.github.io/lxc-ui/keys/root-slhdsa-sha2-256s.pub`, `root-ed25519.pub` | The offline root's public keys, raw (64 and 32 bytes), once the root exists. For reference only. |
+| `https://sleek-inc.github.io/lxc-ui/keyring/KEYRING` and its `.slhdsa.sig`, `.ed25519.sig` | The newest keyring the root signed: which release keys are trusted. See [Keyring](#keyring). |
 
 Trust comes from a copy of the keys you already hold (built into lxc-uictl,
 written into `install.sh`, baked into the distribution's ISO), never from the
@@ -141,11 +143,62 @@ ML-DSA key: there the installer checks the Ed25519 signature only and says
 so in its output. Debian 13 ships OpenSSL 3.5 and checks both. `lxc-uictl
 upgrade` always checks both, with Go's own implementation.
 
+## Keyring
+
+The offline root ([root-key.md](root-key.md)) signs one file, `KEYRING`,
+which lists the release key pairs that may sign releases. Its format, every
+line ending in `\n`, no carriage returns:
+
+```
+sleek-inc release keyring v1
+serial 1
+key e19ac144155558a3adb329faaf2143ae <base64 of the raw ML-DSA-87 key> <base64 of the raw Ed25519 key>
+```
+
+`serial` is a decimal number from 1 up, without leading zeros. One or more
+`key` lines follow, each with the key pair's fingerprint (the first 16 bytes
+of SHA-256 over the ML-DSA key then the Ed25519 key, in hex) and the two raw
+keys in standard base64 with padding. A fingerprint must match its keys and
+no key may appear twice.
+
+| File | |
+|---|---|
+| `KEYRING.slhdsa.sig` | SLH-DSA-SHA2-256s (FIPS 205, pure, context string `sleek-inc/keyring/v1`), 29,792 bytes, raw. |
+| `KEYRING.ed25519.sig` | Ed25519 (RFC 8032, pure), 64 bytes, raw. |
+
+Both must verify under the same root. A client keeps the newest keyring it
+has verified and never accepts a lower serial; two different keyrings with
+one serial are refused. `lxc-uictl` does not fetch the keyring: it reads the
+one a system tool has verified and kept in `/var/lib/lxc-ui/keyring/`
+(on the LXC UI distro, `lxcui-keyring`), and otherwise uses the one built
+in. See [root-key.md](root-key.md#how-clients-use-it). With OpenSSL 3.5 or newer (DER for the root key is
+the 18-byte prefix `3050300b0609608648016503040318034100` and the 64 raw
+bytes, RFC 9909):
+
+```sh
+{ printf '3050300b0609608648016503040318034100' | xxd -r -p; cat root-slhdsa-sha2-256s.pub; } >root-slhdsa.der
+{ printf '302a300506032b6570032100' | xxd -r -p; cat root-ed25519.pub; } >root-ed25519.der
+openssl pkeyutl -verify -pubin -keyform DER -inkey root-slhdsa.der -rawin -in KEYRING \
+  -sigfile KEYRING.slhdsa.sig -pkeyopt context-string:sleek-inc/keyring/v1
+openssl pkeyutl -verify -pubin -keyform DER -inkey root-ed25519.der -rawin -in KEYRING \
+  -sigfile KEYRING.ed25519.sig
+```
+
 ## Key rotation
 
-`release.Trusted()` is a list. A new key pair is added to it, and to
-`install.sh`, in one release, and used for signing from the next. The old
-pair is removed once no supported release is signed with it.
+With a root built in (from the first release that carries
+`internal/release/keys/KEYRING`), the trusted release keys are those of the
+newest root-signed keyring, and `release.Trusted()` follows the built-in
+one. A new key pair is added to the keyring, and to `install.sh`, one
+release before it is used for signing; the old pair is dropped from the
+next keyring once no supported release is signed with it, or at once if it
+leaked. [root-key.md](root-key.md) has the offline steps.
+
+Without a root (v0.3.x), `release.Trusted()` is the one built-in key pair.
+
+`install.sh` carries the release keys in the script itself and checks
+manifests only; it is fetched fresh for every install, so it follows the
+keyring when it is updated with it.
 
 The private key lives only in the `LXCUI_RELEASE_SIGNING_KEY` secret of the
 repository's `release` environment, in the text form

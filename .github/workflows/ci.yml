@@ -76,6 +76,39 @@ jobs:
           bash -c 'source ./install.sh; render_firewall deploy/firewall.nft.in "22, 2222"' >"${RUNNER_TEMP}/firewall.nft"
           sudo unshare --net sh -c "LXCUI_LIVE_NFT=absent '${RUNNER_TEMP}/ctl.test' -test.run '^TestLiveFirewall\$' && nft -f '${RUNNER_TEMP}/firewall.nft' && nft -f '${RUNNER_TEMP}/firewall.nft' && LXCUI_LIVE_NFT=present '${RUNNER_TEMP}/ctl.test' -test.run '^TestLiveFirewall\$'"
 
+  # The offline root ceremony with real SLH-DSA (Debian 13 has OpenSSL 3.5),
+  # on a throwaway root: init, keyring, sign, and refusals. The runner is
+  # online, so a stand-in ip says it is not. If the repository carries a
+  # signed keyring, both its signatures are checked too: lxc-uictl itself
+  # checks only the Ed25519 one.
+  root-ceremony:
+    runs-on: ubuntu-24.04
+    container: debian:13
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ceremony dry run and keyring check
+        run: |
+          apt-get update -q >/dev/null && apt-get install -y -q openssl >/dev/null
+          openssl version
+          work="$(mktemp -d)"
+          mkdir "${work}/bin" && printf '#!/bin/sh\nexit 0\n' >"${work}/bin/ip" && chmod +x "${work}/bin/ip"
+          P='throwaway ci passphrase only'
+          printf '%s\n%s\n' "${P}" "${P}" | PATH="${work}/bin:${PATH}" scripts/root-ceremony.sh init "${work}/root"
+          grep -q 'BEGIN ENCRYPTED PRIVATE KEY' "${work}/root/root-slhdsa-sha2-256s.key.pem"
+          openssl asn1parse -in "${work}/root/root-slhdsa-sha2-256s.key.pem" >"${work}/asn1"
+          grep -q ':scrypt *$' "${work}/asn1" && grep -q ':aes-256-cbc *$' "${work}/asn1"
+          PATH="${work}/bin:${PATH}" scripts/root-ceremony.sh keyring "${work}/root" 1 internal/release/keys
+          printf '%s\n' "${P}" | PATH="${work}/bin:${PATH}" scripts/root-ceremony.sh sign "${work}/root"
+          test "$(stat -c %s "${work}/root/KEYRING.slhdsa.sig")" -eq 29792
+          printf 'x' | dd of="${work}/root/KEYRING" bs=1 seek=40 conv=notrunc 2>/dev/null
+          if scripts/root-ceremony.sh verify "${work}/root"; then echo "a changed keyring verified" >&2; exit 1; fi
+          if printf '%s\n' "${P}" | PATH=/usr/bin:/bin scripts/root-ceremony.sh sign "${work}/root" 2>/dev/null; then
+            echo "sign ran on a machine that is online or has no ip command" >&2; exit 1
+          fi
+          if [ -f internal/release/keys/KEYRING ]; then scripts/root-ceremony.sh verify internal/release/keys; fi
+
   # A real install in a disposable container: systemd as PID 1, a real Incus
   # daemon, real apt repositories and signing keys, the release binaries built
   # from this commit. See tests/live/run.sh for what is and is not real.

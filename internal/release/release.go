@@ -22,7 +22,7 @@ import (
 	"crypto/ed25519"
 	"crypto/mldsa"
 	"crypto/sha256"
-	_ "embed"
+	"embed"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -41,15 +41,16 @@ const (
 	ContextString = "sleek-inc/release/v1"
 )
 
-// The trusted public keys, in their raw encodings: 2592 bytes of ML-DSA-87
-// public key and 32 bytes of Ed25519 public key. The same bytes are in
-// install.sh and are published on the release site under keys/.
-var (
-	//go:embed keys/release-mldsa87.pub
-	trustedMLDSA []byte
-	//go:embed keys/release-ed25519.pub
-	trustedEd []byte
-)
+// keyFS holds the built-in public keys, in their raw encodings:
+//
+//	release-mldsa87.pub, release-ed25519.pub  the first release key pair:
+//	    2592 bytes of ML-DSA-87 and 32 bytes of Ed25519 public key. The same
+//	    bytes are in install.sh and on the release site under keys/.
+//	root-slhdsa-sha2-256s.pub, root-ed25519.pub, KEYRING and its two
+//	    signatures: the offline root and the keyring it signed (root.go).
+//
+//go:embed keys
+var keyFS embed.FS
 
 // Key is one signing key pair's public half.
 type Key struct {
@@ -80,10 +81,63 @@ func (k Key) Fingerprint() string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// Trusted is the list of key pairs a release may be signed with. A key
-// rotation adds the new pair here one release before signing with it.
+// EmbeddedRoots returns the root keys built into this binary, or none if
+// the build has no root.
+func EmbeddedRoots() ([]RootKey, error) {
+	s, err1 := keyFS.ReadFile("keys/" + RootSLHPubName)
+	e, err2 := keyFS.ReadFile("keys/" + RootEdPubName)
+	if err1 != nil && err2 != nil {
+		return nil, nil
+	}
+	if err1 != nil || err2 != nil {
+		return nil, errors.New("only half of the root key is built in")
+	}
+	r, err := ParseRootKey(s, e)
+	if err != nil {
+		return nil, err
+	}
+	return []RootKey{r}, nil
+}
+
+// EmbeddedKeyring returns the keyring built into this binary, or nil if the
+// build has no root. A build with a root must carry a keyring signed by it.
+// The keyring is part of the signed binary, so only its Ed25519 signature
+// is checked here, to catch a build that mixed up files; its SLH-DSA
+// signature is checked with OpenSSL before the release is cut
+// (scripts/root-ceremony.sh verify, docs/root-key.md).
+func EmbeddedKeyring() (*Keyring, error) {
+	roots, err := EmbeddedRoots()
+	if err != nil || roots == nil {
+		return nil, err
+	}
+	raw, err1 := keyFS.ReadFile("keys/" + KeyringName)
+	s, err2 := keyFS.ReadFile("keys/" + KeyringSLHSigName)
+	e, err3 := keyFS.ReadFile("keys/" + KeyringEdSigName)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return nil, errors.New("the root key is built in but its signed keyring is not")
+	}
+	return VerifyKeptKeyring(roots, raw, s, e)
+}
+
+// Trusted is the list of key pairs a release may be signed with, as built
+// in: the keys of the built-in keyring when the build has a root, else the
+// first release key pair. lxc-uictl upgrade goes further and takes the
+// newest keyring it can find (internal/ctl/keyring.go). A key rotation
+// adds the new pair to the keyring one release before signing with it.
 func Trusted() []Key {
-	k, err := ParseKey(trustedMLDSA, trustedEd)
+	ring, err := EmbeddedKeyring()
+	if err != nil {
+		panic("release: built-in keyring: " + err.Error())
+	}
+	if ring != nil {
+		return ring.Keys
+	}
+	m, err1 := keyFS.ReadFile("keys/" + MLDSAPubName)
+	e, err2 := keyFS.ReadFile("keys/" + EdPubName)
+	if err1 != nil || err2 != nil {
+		panic("release: no release key is built in")
+	}
+	k, err := ParseKey(m, e)
 	if err != nil {
 		panic("release: embedded key: " + err.Error())
 	}
