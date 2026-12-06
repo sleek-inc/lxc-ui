@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+#
+# The offline root key ceremony. Run it on a machine with no network: boot
+# the Arch LXC UI ISO (or any Linux with OpenSSL 3.5 or newer) with the
+# cable out and Wi-Fi off, and keep DIR on a USB stick. docs/root-key.md is
+# the whole procedure.
+#
+#   scripts/root-ceremony.sh init DIR
+#       makes the root: an SLH-DSA-SHA2-256s key and an Ed25519 key, each
+#       encrypted with one passphrase (PKCS#8, scrypt, AES-256), and their
+#       raw public keys. Prints the root fingerprint.
+#   scripts/root-ceremony.sh keyring DIR SERIAL KEYDIR...
+#       writes DIR/KEYRING listing the release key pair in each KEYDIR
+#       (release-mldsa87.pub, release-ed25519.pub). Same format as
+#       releasetool keyring-new.
+#   scripts/root-ceremony.sh sign DIR
+#       signs DIR/KEYRING with both root keys and checks both signatures.
+#   scripts/root-ceremony.sh verify DIR
+#       checks both signatures on DIR/KEYRING and prints what it lists.
+#
+# Only these leave the stick: root-slhdsa-sha2-256s.pub, root-ed25519.pub,
+# KEYRING, KEYRING.slhdsa.sig, KEYRING.ed25519.sig. The two *.key.pem files
+# never do.
+set -euo pipefail
+umask 077
+
+OPENSSL="${OPENSSL:-openssl}"
+CONTEXT="sleek-inc/keyring/v1"
+HEADER="sleek-inc release keyring v1"
+SLH_KEY="root-slhdsa-sha2-256s.key.pem"
+ED_KEY="root-ed25519.key.pem"
+SLH_PUB="root-slhdsa-sha2-256s.pub"
+ED_PUB="root-ed25519.pub"
+# DER SubjectPublicKeyInfo prefixes: RFC 9909 for SLH-DSA-SHA2-256s (OID
+# 2.16.840.1.101.3.4.3.24), RFC 8410 for Ed25519.
+SLH_SPKI="3050300b0609608648016503040318034100"
+ED_SPKI="302a300506032b6570032100"
+
+die() { echo "root-ceremony: $*" >&2; exit 1; }
+
+need_offline() {
+	command -v ip >/dev/null || die "no ip command, so this script cannot tell whether the machine is offline"
+	if [[ -n "$(ip -4 route show default 2>/dev/null)$(ip -6 route show default 2>/dev/null)" ]]; then
+		die "this machine has a default route. Unplug the network and turn off Wi-Fi first."
+	fi
+}
+
+need_openssl() {
+	"${OPENSSL}" list -signature-algorithms 2>/dev/null | grep -q 'SLH-DSA-SHA2-256s' ||
+		die "$("${OPENSSL}" version 2>/dev/null || echo openssl) cannot make SLH-DSA keys; OpenSSL 3.5 or newer can."
+}
+
+hex() { od -An -v -tx1 | tr -d ' \n'; }
+unhex() {
+	local i
+	for ((i = 0; i < ${#1}; i += 2)); do printf '%b' "\\x${1:i:2}"; done
+}
+
+# pubkey DIR KEYFILE PREFIX SIZE OUT: the raw public key of an encrypted
+# private key, after checking its DER prefix.
+pubkey() {
+	local dir="$1" key="$2" prefix="$3" size="$4" out="$5" der
+	der="$(mktemp)"
+	"${OPENSSL}" pkey -in "${dir}/${key}" -passin fd:3 -pubout -outform DER -out "${der}" 3<<<"${PASS}"
+	[[ "$(head -c $((${#prefix} / 2)) "${der}" | hex)" == "${prefix}" ]] || die "${key}: unexpected public key encoding"
+	[[ "$(stat -c %s "${der}")" -eq $((${#prefix} / 2 + size)) ]] || die "${key}: unexpected public key size"
+	tail -c "${size}" "${der}" >"${dir}/${out}"
+	chmod 644 "${dir}/${out}"
+	rm -f "${der}"
+}
+
+fingerprint() { cat "$1/${SLH_PUB}" "$1/${ED_PUB}" | sha256sum | cut -c1-32; }
+
+read_pass() {
+	local again
+	read -rsp "Root passphrase: " PASS && echo
+	if [[ "${1:-}" == new ]]; then
+		((${#PASS} >= 20)) || die "use at least 20 characters (six random words is good)"
+		read -rsp "Again: " again && echo
+		[[ "${PASS}" == "${again}" ]] || die "the two passphrases differ"
+	fi
+}
+
+cmd_init() {
+	local dir="$1"
+	need_offline
+	need_openssl
+	mkdir -p "${dir}"
+	for f in "${SLH_KEY}" "${ED_KEY}" "${SLH_PUB}" "${ED_PUB}"; do
+		[[ ! -e "${dir}/${f}" ]] || die "${dir}/${f} exists; refusing to replace a root"
+	done
+	read_pass new
+	# The private keys go straight from genpkey into encrypted PKCS#8: no
+	# unencrypted copy is ever written. The openssl command line caps scrypt
+	# memory at 32 MB, so N stays at 16384 (16 MiB); p=64 makes each guess
+	# about 25 times the default work (2 s on a Ryzen 3950X), same memory.
+	"${OPENSSL}" genpkey -algorithm SLH-DSA-SHA2-256s |
+		"${OPENSSL}" pkcs8 -topk8 -v2 aes-256-cbc -scrypt -scrypt_N 16384 -scrypt_r 8 -scrypt_p 64 -passout fd:3 -out "${dir}/${SLH_KEY}" 3<<<"${PASS}"
+	"${OPENSSL}" genpkey -algorithm ED25519 |
+		"${OPENSSL}" pkcs8 -topk8 -v2 aes-256-cbc -scrypt -scrypt_N 16384 -scrypt_r 8 -scrypt_p 64 -passout fd:3 -out "${dir}/${ED_KEY}" 3<<<"${PASS}"
+	pubkey "${dir}" "${SLH_KEY}" "${SLH_SPKI}" 64 "${SLH_PUB}"
+	pubkey "${dir}" "${ED_KEY}" "${ED_SPKI}" 32 "${ED_PUB}"
+	sync
+	echo "root made in ${dir}"
+	echo "root fingerprint $(fingerprint "${dir}")"
+	echo "Copy ${dir} to a second stick now, and write the fingerprint down."
+}
+
+cmd_keyring() {
+	local dir="$1" serial="$2" kd m e fp
+	shift 2
+	[[ "${serial}" =~ ^[1-9][0-9]*$ ]] || die "serial ${serial} is not a number from 1 up"
+	if [[ -f "${dir}/KEYRING" ]]; then
+		local prev
+		prev="$(sed -n '2s/^serial //p' "${dir}/KEYRING")"
+		((serial > prev)) || die "serial ${serial} is not above the current keyring's serial ${prev}"
+	fi
+	(($# > 0)) || die "name at least one folder holding release-mldsa87.pub and release-ed25519.pub"
+	local out
+	out="$(mktemp)"
+	printf '%s\nserial %s\n' "${HEADER}" "${serial}" >"${out}"
+	for kd in "$@"; do
+		m="${kd}/release-mldsa87.pub" e="${kd}/release-ed25519.pub"
+		[[ "$(stat -c %s "${m}")" -eq 2592 && "$(stat -c %s "${e}")" -eq 32 ]] || die "${kd}: not a release key pair"
+		fp="$(cat "${m}" "${e}" | sha256sum | cut -c1-32)"
+		grep -q " ${fp} " "${out}" && die "${kd}: release key ${fp} listed twice"
+		printf 'key %s %s %s\n' "${fp}" "$(base64 -w0 "${m}")" "$(base64 -w0 "${e}")" >>"${out}"
+	done
+	rm -f "${dir}/KEYRING.slhdsa.sig" "${dir}/KEYRING.ed25519.sig"
+	install -m 644 "${out}" "${dir}/KEYRING"
+	rm -f "${out}"
+	echo "wrote ${dir}/KEYRING, serial ${serial}, unsigned, listing:"
+	awk '/^key /{print "  " $2}' "${dir}/KEYRING"
+}
+
+# verify_one DIR PUBFILE PREFIX SIGFILE [CONTEXT]
+verify_one() {
+	local dir="$1" pub="$2" prefix="$3" sig="$4" ctx="${5:-}" der
+	der="$(mktemp)"
+	{ unhex "${prefix}"; cat "${dir}/${pub}"; } >"${der}"
+	local opts=()
+	[[ -z "${ctx}" ]] || opts=(-pkeyopt "context-string:${ctx}")
+	"${OPENSSL}" pkeyutl -verify -pubin -keyform DER -inkey "${der}" -rawin -in "${dir}/KEYRING" -sigfile "${dir}/${sig}" "${opts[@]}" >/dev/null
+	local rc=$?
+	rm -f "${der}"
+	return "${rc}"
+}
+
+cmd_verify() {
+	local dir="$1"
+	need_openssl
+	verify_one "${dir}" "${SLH_PUB}" "${SLH_SPKI}" KEYRING.slhdsa.sig "${CONTEXT}" || die "the SLH-DSA signature does not verify"
+	verify_one "${dir}" "${ED_PUB}" "${ED_SPKI}" KEYRING.ed25519.sig || die "the Ed25519 signature does not verify"
+	echo "KEYRING $(sed -n 2p "${dir}/KEYRING"), both signatures verified under root $(fingerprint "${dir}"), lists:"
+	awk '/^key /{print "  " $2}' "${dir}/KEYRING"
+}
+
+cmd_sign() {
+	local dir="$1"
+	need_offline
+	need_openssl
+	[[ -f "${dir}/KEYRING" ]] || die "no ${dir}/KEYRING; make one with: $0 keyring ${dir} SERIAL KEYDIR..."
+	head -n1 "${dir}/KEYRING" | grep -qx "${HEADER}" || die "${dir}/KEYRING is not a keyring"
+	read_pass
+	"${OPENSSL}" pkeyutl -sign -inkey "${dir}/${SLH_KEY}" -passin fd:3 -rawin -in "${dir}/KEYRING" \
+		-out "${dir}/KEYRING.slhdsa.sig" -pkeyopt "context-string:${CONTEXT}" 3<<<"${PASS}"
+	"${OPENSSL}" pkeyutl -sign -inkey "${dir}/${ED_KEY}" -passin fd:3 -rawin -in "${dir}/KEYRING" \
+		-out "${dir}/KEYRING.ed25519.sig" 3<<<"${PASS}"
+	chmod 644 "${dir}/KEYRING.slhdsa.sig" "${dir}/KEYRING.ed25519.sig"
+	cmd_verify "${dir}"
+	sync
+}
+
+case "${1:-}" in
+init) (($# == 2)) || die "usage: $0 init DIR"; cmd_init "$2" ;;
+keyring) (($# >= 4)) || die "usage: $0 keyring DIR SERIAL KEYDIR..."; cmd_keyring "${@:2}" ;;
+sign) (($# == 2)) || die "usage: $0 sign DIR"; cmd_sign "$2" ;;
+verify) (($# == 2)) || die "usage: $0 verify DIR"; cmd_verify "$2" ;;
+*) die "usage: $0 init DIR | keyring DIR SERIAL KEYDIR... | sign DIR | verify DIR" ;;
+esac

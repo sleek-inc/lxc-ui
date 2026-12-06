@@ -7,7 +7,9 @@
 #
 # The site holds the newest signed releases (v0.3.0 onward; older ones carry
 # no signatures and are left out), a file naming the newest, that release's
-# installer, and the public release keys. Every release is verified with the
+# installer, the public release keys, and, once the offline root exists, the
+# root's public keys and the keyring it signed (keyring/). Every release is
+# verified with the
 # keys built into lxc-uictl before it goes on the site. The layout is
 # documented in docs/release-interface.md.
 set -euo pipefail
@@ -44,6 +46,14 @@ fi
 printf '%s\n' "${latest}" >"${out}/latest"
 cp "${out}/releases/${latest}/install.sh" "${out}/install.sh"
 cp internal/release/keys/release-mldsa87.pub internal/release/keys/release-ed25519.pub "${out}/keys/"
+# The keyring on main is the newest the root has signed. System tools (the
+# LXC UI distro's lxcui-keyring) fetch it from here and check both root
+# signatures themselves; this copy is not trusted for anything.
+if [[ -f internal/release/keys/KEYRING ]]; then
+	mkdir -p "${out}/keyring"
+	cp internal/release/keys/KEYRING internal/release/keys/KEYRING.slhdsa.sig internal/release/keys/KEYRING.ed25519.sig "${out}/keyring/"
+	cp internal/release/keys/root-slhdsa-sha2-256s.pub internal/release/keys/root-ed25519.pub "${out}/keys/"
+fi
 touch "${out}/.nojekyll"
 cat >"${out}/index.html" <<HTML
 <!doctype html>

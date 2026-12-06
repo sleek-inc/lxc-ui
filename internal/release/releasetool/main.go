@@ -11,6 +11,21 @@
 //	go run ./internal/release/releasetool verify vX.Y.Z DIR
 //	    checks both signatures, the tag line, and every asset in DIR that
 //	    the manifest names
+//
+// The root key (root.go) is made, and signs, offline with OpenSSL
+// (scripts/root-ceremony.sh, docs/root-key.md). releasetool only handles
+// public material:
+//
+//	releasetool keyring-new DIR SERIAL KEYDIR...
+//	    writes DIR/KEYRING, unsigned, listing the release key pair in each
+//	    KEYDIR (release-mldsa87.pub, release-ed25519.pub). SERIAL must be
+//	    above the serial of a KEYRING already in DIR.
+//	releasetool keyring-verify DIR
+//	    checks DIR/KEYRING's Ed25519 root signature, the size of its SLH-DSA
+//	    one and its form, under the root public keys in DIR, and that the
+//	    root is the one built in. It cannot check SLH-DSA (no third-party
+//	    module, no commands): scripts/root-ceremony.sh verify does, with
+//	    OpenSSL 3.5 or newer
 package main
 
 import (
@@ -21,6 +36,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/sleek-inc/lxc-ui/internal/release"
@@ -45,8 +61,13 @@ func run(args []string) error {
 		return sign(args[2], args[3], false)
 	case len(args) == 3 && args[0] == "verify" && tagRE.MatchString(args[1]):
 		return verify(args[1], args[2])
+	case len(args) >= 4 && args[0] == "keyring-new":
+		return keyringNew(args[1], args[2], args[3:])
+	case len(args) == 2 && args[0] == "keyring-verify":
+		return keyringVerify(args[1])
 	}
-	return errors.New("usage: releasetool keygen DIR | sign [--test-key] vX.Y.Z DIR | verify vX.Y.Z DIR")
+	return errors.New("usage: releasetool keygen DIR | sign [--test-key] vX.Y.Z DIR | verify vX.Y.Z DIR |\n" +
+		"       keyring-new DIR SERIAL KEYDIR... | keyring-verify DIR")
 }
 
 func keygen(dir string) error {
@@ -147,5 +168,101 @@ func verify(tag, dir string) error {
 		checked++
 	}
 	fmt.Printf("%s: signatures, tag line and %d assets verified\n", tag, checked)
+	return nil
+}
+
+// dirRoot reads the root public keys in dir.
+func dirRoot(dir string) (release.RootKey, error) {
+	sp, err1 := os.ReadFile(filepath.Join(dir, release.RootSLHPubName))
+	ep, err2 := os.ReadFile(filepath.Join(dir, release.RootEdPubName))
+	if err := errors.Join(err1, err2); err != nil {
+		return release.RootKey{}, err
+	}
+	return release.ParseRootKey(sp, ep)
+}
+
+func keyringNew(dir, serialArg string, keyDirs []string) error {
+	serial, err := strconv.ParseUint(serialArg, 10, 64)
+	if err != nil || serial < 1 {
+		return fmt.Errorf("serial %q is not a number from 1 up", serialArg)
+	}
+	path := filepath.Join(dir, release.KeyringName)
+	if prev, err := os.ReadFile(path); err == nil {
+		ps, _, err := release.ParseKeyring(prev)
+		if err != nil {
+			return fmt.Errorf("the keyring already in %s does not parse: %w", dir, err)
+		}
+		if serial <= ps {
+			return fmt.Errorf("serial %d is not above the current keyring's serial %d", serial, ps)
+		}
+	}
+	var keys []release.Key
+	for _, kd := range keyDirs {
+		m, err1 := os.ReadFile(filepath.Join(kd, release.MLDSAPubName))
+		e, err2 := os.ReadFile(filepath.Join(kd, release.EdPubName))
+		if err := errors.Join(err1, err2); err != nil {
+			return err
+		}
+		k, err := release.ParseKey(m, e)
+		if err != nil {
+			return fmt.Errorf("%s: %w", kd, err)
+		}
+		keys = append(keys, k)
+	}
+	raw, err := release.MarshalKeyring(serial, keys)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	// The old signatures do not cover the new keyring.
+	for _, name := range []string{release.KeyringSLHSigName, release.KeyringEdSigName} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s, serial %d, unsigned, listing:\n", path, serial)
+	for _, k := range keys {
+		fmt.Printf("  %s\n", k.Fingerprint())
+	}
+	fmt.Println("sign it offline with scripts/root-ceremony.sh sign (docs/root-key.md)")
+	return nil
+}
+
+func keyringVerify(dir string) error {
+	pub, err := dirRoot(dir)
+	if err != nil {
+		return err
+	}
+	raw, err1 := os.ReadFile(filepath.Join(dir, release.KeyringName))
+	sp, err2 := os.ReadFile(filepath.Join(dir, release.KeyringSLHSigName))
+	ep, err3 := os.ReadFile(filepath.Join(dir, release.KeyringEdSigName))
+	if err := errors.Join(err1, err2, err3); err != nil {
+		return err
+	}
+	ring, err := release.VerifyKeptKeyring([]release.RootKey{pub}, raw, sp, ep)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("keyring serial %d, Ed25519 signature verified under root %s (check SLH-DSA with scripts/root-ceremony.sh verify), lists:\n", ring.Serial, pub.Fingerprint())
+	for _, k := range ring.Keys {
+		fmt.Printf("  %s\n", k.Fingerprint())
+	}
+	built, err := release.EmbeddedRoots()
+	if err != nil {
+		return err
+	}
+	switch {
+	case built == nil:
+		fmt.Println("this build has no root built in")
+	case built[0].Fingerprint() != pub.Fingerprint():
+		return fmt.Errorf("the root in this folder (%s) is not the root built into this build (%s)", pub.Fingerprint(), built[0].Fingerprint())
+	default:
+		fmt.Println("the root matches the root built into this build")
+	}
 	return nil
 }
