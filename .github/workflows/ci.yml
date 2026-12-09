@@ -196,7 +196,7 @@ jobs:
           test -f "${HOME}/lxc-ui-root/root-slhdsa-sha2-256s.key.pem" -a -f "${HOME}/lxc-ui-root/root-ed25519.key.pem"
           if ls "${HOME}/lxc-ui-root-public" | grep -q key.pem; then echo "a private key reached the public folder" >&2; exit 1; fi
           test "$(shasum -a 256 <"${HOME}/lxc-ui-root-public/KEYRING" | cut -c1-64)" = 0b1b33499c84434271d40d12142bfa76131c5a623bebf36062187749d7ab2e4b
-          /bin/bash scripts/root-ceremony.sh verify "${HOME}/lxc-ui-root-public"
+          OPENSSL="$(sed -n 's/^using \(.*\) (OpenSSL.*/\1/p' "${work}/out")" /bin/bash scripts/root-ceremony.sh verify "${HOME}/lxc-ui-root-public"
           grep -q "Root fingerprint: $(cat "${HOME}/lxc-ui-root-public/root-slhdsa-sha2-256s.pub" "${HOME}/lxc-ui-root-public/root-ed25519.pub" | shasum -a 256 | cut -c1-32)" "${work}/out"
 
   # A real install in a disposable container: systemd as PID 1, a real Incus
