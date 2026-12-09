@@ -68,6 +68,10 @@ docker run -d --name "${name}" \
 		fi
 		apt-get update -q >/dev/null &&
 		apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus procps curl ca-certificates util-linux >/dev/null 2>&1
+		# A privileged container sees the runner'"'"'s ttys and cannot load
+		# kernel modules; nothing the test checks needs either.
+		ln -sf /dev/null /etc/systemd/system/getty@tty1.service
+		ln -sf /dev/null /etc/systemd/system/systemd-modules-load.service
 		mount -o remount,rw /sys/fs/cgroup
 		mount -o remount,rw /proc/sys 2>/dev/null
 		exec /sbin/init' >/dev/null
