@@ -7,6 +7,7 @@
 [hidden]{display:none!important}
 .lx-topbar{overflow-x:auto}
 .lx-topbar-end{white-space:nowrap}
+.lx-brand{white-space:nowrap}
 @media (max-width:640px){.lx-filter-hint,.lx-who{display:none}}
 /* Sign out goes to Cloudflare Access's own logout path on this hostname,
    which ends the Access session; the console keeps no session of its own. */
@@ -15,6 +16,9 @@
 .lx-page>*{min-width:0}
 .lx-scope-name{align-self:center;font:500 13px/20px var(--font-mono);color:var(--ink)}
 .lx-form{display:grid;gap:var(--space-4);max-width:30rem}
+/* A grid item is as wide as its content by default, which let a long
+   command push the launch form past a phone's screen. */
+.lx-form>*{min-width:0}
 .lx-form label{display:grid;gap:var(--space-1)}
 .lx-help{margin:0;font-size:13px;color:var(--ink-muted)}
 .lx-help--error{color:var(--danger)}

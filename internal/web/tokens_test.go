@@ -10,7 +10,7 @@ import (
 
 // bundle.css is the design system's stylesheet. This is the SHA-256 the
 // design system artifact publishes for project/components/bundle.css.
-const bundleSHA256 = "cae60ae4430d13a0f2fd9ac52a93678ebca4d034bc0c8de1f0b1e4ab3d8dc432"
+const bundleSHA256 = "c0d43125849a5d480148142fb671337b6c50e91d3feaaaa4f59151420e9f75cf"
 
 func TestBundleCSSIsTheDesignSystemsFile(t *testing.T) {
 	b, err := os.ReadFile("static/bundle.css")
@@ -46,8 +46,11 @@ func TestTokensCSSMatchesTokensJSON(t *testing.T) {
 	if string(got) != want {
 		t.Fatal("static/tokens.css is out of step with testdata/tokens.json; rerun with LXCUI_UPDATE=1")
 	}
-	for _, v := range []string{"--bg:#f6f7f9", "--bg:#0d1322", "--accent:#1f4fd8", "--accent:#8aaaff", "--space-4:16px",
-		"--radius-lg:10px", "--topbar-height:48px", "--control-height:32px", "--content-max:1200px", "--font-mono:ui-monospace"} {
+	for _, v := range []string{"--bg:#fbfbfc", "--bg:#0a0b0d", "--accent:#1f4fd8", "--accent:#8aaaff", "--space-4:16px",
+		"--radius-lg:12px", "--radius-pill:9999px", "--topbar-height:48px", "--control-height:32px", "--content-max:1200px",
+		`--font-sans:"Inter"`, `--font-mono:"JetBrains Mono"`, "--ease:cubic-bezier(", "--shadow-raised:",
+		`src:url("/static/Inter-latin.woff2") format("woff2")`, `src:url("/static/JetBrainsMono-latin.woff2") format("woff2")`,
+		"@media (prefers-color-scheme:dark)", `:root[data-theme="dark"]`} {
 		if !strings.Contains(want, v) {
 			t.Errorf("tokens.css lacks %s", v)
 		}

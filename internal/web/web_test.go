@@ -189,6 +189,7 @@ func lacks(t *testing.T, r resp, nots ...string) {
 var allRoutes = []struct{ method, path string }{
 	{"GET", "/"},
 	{"GET", "/static/app.css"}, {"GET", "/static/bundle.css"}, {"GET", "/static/tokens.css"}, {"GET", "/static/app.js"},
+	{"GET", "/static/Inter-latin.woff2"}, {"GET", "/static/JetBrainsMono-latin.woff2"}, {"GET", "/static/FONTS-LICENSE.txt"},
 	{"GET", "/p/alice/instances"}, {"GET", "/p/alice/instances/new"}, {"POST", "/p/alice/instances/new"},
 	{"GET", "/p/alice/instances/web-01"}, {"POST", "/p/alice/instances/web-01"},
 	{"GET", "/p/alice/instances/web-01/snapshots"}, {"POST", "/p/alice/instances/web-01/snapshots"},
@@ -936,8 +937,19 @@ func TestSecurityHeadersAndStaticFiles(t *testing.T) {
 		if got.code != 200 || got.h.Get("Content-Type") != ct || len(got.body) == 0 {
 			t.Errorf("/static/%s = %d %q", f, got.code, got.h.Get("Content-Type"))
 		}
-		if !strings.Contains(w.get(alice, "/p/alice/instances").body, "/static/"+f+"?v=") {
-			t.Errorf("the layout does not load %s", f)
+		switch {
+		case fontFiles[f]:
+			if !strings.Contains(w.get(alice, "/static/tokens.css").body, `url("/static/`+f+`")`) {
+				t.Errorf("tokens.css does not load %s", f)
+			}
+			if got.h.Get("Cache-Control") != "private, max-age=604800" {
+				t.Errorf("/static/%s Cache-Control = %q", f, got.h.Get("Cache-Control"))
+			}
+		case f == "FONTS-LICENSE.txt":
+		default:
+			if !strings.Contains(w.get(alice, "/p/alice/instances").body, "/static/"+f+"?v=") {
+				t.Errorf("the layout does not load %s", f)
+			}
 		}
 	}
 	for _, f := range []string{"../server.go", "nope.css", "tokens.json", "app.css/"} {
