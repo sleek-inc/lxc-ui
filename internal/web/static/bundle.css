@@ -110,3 +110,58 @@
 .lx-callout--warn::before{content:"!";color:var(--warn)}
 .lx-callout--danger{background:var(--danger-tint)}
 .lx-callout--danger::before{content:"×";color:var(--danger)}
+
+/* ---- 2026-12-09: the Linear-like direction (Tista). ----
+   Overrides on the rules above; every colour, font, radius and shadow comes
+   from tokens.json; translucent fills are mixed from those tokens. Hairlines are 1px here; the website sets
+   them to 0.5px on HiDPI screens. */
+.lx{font:400 13px/20px var(--font-sans);letter-spacing:-.01em;font-feature-settings:"cv01","ss03";color:var(--ink-2);background:var(--bg);-webkit-font-smoothing:antialiased}
+.lx ::selection{background:color-mix(in srgb,var(--accent) 28%,transparent);color:var(--ink)}
+.lx code,.lx .lx-mono,.lx-table{font-feature-settings:normal;letter-spacing:0}
+.lx h1,.lx h2,.lx h3{color:var(--ink)}
+.lx :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* top bar: translucent, blurred, hairline */
+.lx-topbar{background:color-mix(in srgb,var(--bg) 80%,transparent);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);border-bottom:1px solid var(--border)}
+.lx a.lx-brand{font:600 14px/20px var(--font-mono);letter-spacing:-.02em}
+.lx .lx-nav a{font-weight:400;color:var(--ink-muted);transition:color .1s var(--ease)}
+.lx .lx-nav a[aria-current="page"]{color:var(--ink);font-weight:510;border-bottom-color:transparent}
+.lx-scope{border-radius:var(--radius-pill);border:0;background:var(--surface-raised);box-shadow:var(--shadow-raised)}
+
+/* buttons: pills with quiet depth; one blue fill per screen */
+.lx-btn,.lx a.lx-btn{border-radius:var(--radius-pill);font:510 13px/20px var(--font-sans);letter-spacing:-.01em;color:var(--ink);background:color-mix(in srgb,var(--ink) 5%,transparent);border:0;box-shadow:inset 0 0 0 1px var(--border),var(--shadow-raised);transition:background-color .16s var(--ease),color .1s var(--ease),box-shadow .16s var(--ease)}
+.lx-btn:hover,.lx a.lx-btn:hover{background:color-mix(in srgb,var(--ink) 9%,transparent)}
+.lx-btn--primary,.lx a.lx-btn--primary{color:var(--on-accent);background:var(--accent);box-shadow:inset 0 1px 0 rgba(255,255,255,.25),var(--shadow-raised)}
+.lx-btn--primary:hover,.lx a.lx-btn--primary:hover{background:var(--accent-hover)}
+.lx-btn--danger{color:var(--on-danger);background:var(--danger);box-shadow:inset 0 1px 0 rgba(255,255,255,.25),var(--shadow-raised)}
+.lx-btn--quiet,.lx a.lx-btn--quiet{background:none;box-shadow:none;color:var(--ink-muted)}
+.lx-btn[data-copied]{color:var(--ok);background:var(--ok-tint);box-shadow:inset 0 0 0 1px var(--ok)}
+@media (prefers-reduced-motion:reduce){.lx-btn,.lx .lx-nav a{transition:none}}
+
+/* inputs */
+.lx-input{border-radius:var(--radius-md);background:var(--surface-sunk);border:1px solid var(--border)}
+.lx-input:hover{border-color:var(--border-strong)}
+.lx-input:focus{border-color:var(--accent);outline:none}
+
+/* surfaces */
+.lx-table-wrap{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg)}
+.lx-table th{color:var(--ink-muted);border-bottom:1px solid var(--border)}
+.lx-table td{border-bottom:1px solid var(--border);color:var(--ink-2)}
+.lx-table tbody tr{transition:background-color .1s var(--ease)}
+.lx-table tbody tr:hover{background:color-mix(in srgb,var(--ink) 3%,transparent)}
+.lx a.lx-name{font-weight:510;color:var(--ink)}
+.lx-cmd{background:var(--surface-sunk);border:1px solid var(--border);border-radius:var(--radius-md);color:var(--ink)}
+.lx-cmd code::before{color:var(--ink-faint)}
+.lx-tabs{border-bottom:1px solid var(--border)}
+.lx .lx-tabs a{color:var(--ink-muted);transition:color .1s var(--ease)}
+.lx .lx-tabs a[aria-current="page"],.lx .lx-tabs a[aria-current="true"]{color:var(--ink);font-weight:510;border-bottom-color:var(--accent)}
+.lx-head h1{font:590 20px/28px var(--font-sans);letter-spacing:-.012em}
+.lx-props dd{color:var(--ink)}
+.lx-callout{background:var(--accent-tint);border:1px solid color-mix(in srgb,var(--accent) 22%,transparent);border-radius:var(--radius-card)}
+.lx-callout--warn{background:var(--warn-tint);border-color:color-mix(in srgb,var(--warn) 22%,transparent)}
+.lx-callout--danger{background:var(--danger-tint);border-color:color-mix(in srgb,var(--danger) 22%,transparent)}
+.lx-danger{background:var(--surface);border:1px solid color-mix(in srgb,var(--danger) 45%,transparent);border-radius:var(--radius-lg)}
+.lx-empty{background:var(--surface);border-radius:var(--radius-lg)}
+.lx-meter{border:0;background:var(--surface-sunk);border-radius:var(--radius-pill)}
+.lx-crumbs li+li::before{color:var(--ink-faint)}
+.lx-kbd{border-radius:var(--radius-sm);background:var(--surface-raised);border-color:var(--border)}

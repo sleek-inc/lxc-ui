@@ -8,7 +8,7 @@ go test ./...                 # unit, handler and verify tests, against a fake I
 bash tests/install_test.sh    # the installer, against stand-in commands in a scratch root
 tests/live/run.sh debian:13   # a real install in a disposable container: systemd, Incus, apt, the firewall
 shellcheck install.sh scripts/*.sh tests/install_test.sh tests/live/*.sh
-scripts/release.sh v0.4.0     # reproducible build into dist/ with SHA256SUMS
+scripts/release.sh v0.5.0     # reproducible build into dist/ with SHA256SUMS
 ```
 
 ```
@@ -31,4 +31,4 @@ To look at the console without a host, run the development server. It serves the
 LXCUI_DEV_ADDR=127.0.0.1:8099 go test -run TestDevServer -timeout 0 ./internal/web
 ```
 
-The interface follows the LXC UI design system: `internal/web/static/bundle.css` is its stylesheet byte for byte, and `tokens.css` is generated from its `tokens.json`.
+The interface follows the LXC UI design system: `internal/web/static/bundle.css` is its stylesheet byte for byte, and `tokens.css` is generated from its `tokens.json`. It is dark-first and follows the operating system's light or dark setting. Its two typefaces, Inter and JetBrains Mono (Latin subsets, 79 KB together), are served from `/static/` so no request leaves the console's own origin; both are under the SIL Open Font License, whose text is in `internal/web/static/FONTS-LICENSE.txt`.

@@ -30,6 +30,7 @@ import (
 )
 
 //go:embed static/tokens.css static/bundle.css static/app.css static/app.js
+//go:embed static/Inter-latin.woff2 static/JetBrainsMono-latin.woff2 static/FONTS-LICENSE.txt
 var staticFS embed.FS
 
 //go:embed templates/*.html
@@ -39,7 +40,7 @@ const (
 	maxForm = 16 << 10
 	// csp allows this origin's own files and nothing else: no inline script
 	// or style, no third-party request of any kind.
-	csp = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; " +
+	csp = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; " +
 		"form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 	forbiddenBody = "403 Forbidden\n\nThis console did not accept your sign-in. " +
 		"If you expected access, ask the operator of this machine to add your email as a tenant.\n" +
@@ -284,7 +285,13 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request, id identity.Identi
 var staticTypes = map[string]string{
 	"tokens.css": "text/css; charset=utf-8", "bundle.css": "text/css; charset=utf-8",
 	"app.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8",
+	"Inter-latin.woff2": "font/woff2", "JetBrainsMono-latin.woff2": "font/woff2",
+	"FONTS-LICENSE.txt": "text/plain; charset=utf-8",
 }
+
+// fontFiles are loaded by tokens.css's @font-face rules, whose URLs carry no
+// version, so they are cached for a week rather than forever.
+var fontFiles = map[string]bool{"Inter-latin.woff2": true, "JetBrainsMono-latin.woff2": true}
 
 func (s *Server) static(w http.ResponseWriter, r *http.Request, _ identity.Identity) {
 	name := r.PathValue("file")
@@ -301,6 +308,8 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request, _ identity.Ident
 	w.Header().Set("Content-Type", ct)
 	if r.URL.Query().Get("v") == s.asset {
 		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	} else if fontFiles[name] {
+		w.Header().Set("Cache-Control", "private, max-age=604800")
 	}
 	w.Write(b)
 }
