@@ -109,6 +109,40 @@ jobs:
           fi
           if [ -f internal/release/keys/KEYRING ]; then scripts/root-ceremony.sh verify internal/release/keys; fi
 
+  # The same ceremony on macOS with the system bash (3.2) and BSD tools, and
+  # Homebrew's OpenSSL. A stand-in route says the runner has no default route.
+  root-ceremony-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ceremony dry run on macOS
+        shell: /bin/bash -euo pipefail {0}
+        run: |
+          OPENSSL=""
+          for f in openssl@4 openssl@3 openssl; do
+            p="$(brew --prefix "${f}" 2>/dev/null)/bin/openssl" || continue
+            if [[ -x "${p}" ]] && "${p}" list -signature-algorithms | grep -q SLH-DSA-SHA2-256s; then OPENSSL="${p}"; break; fi
+          done
+          [[ -n "${OPENSSL}" ]] || { brew install openssl >/dev/null; OPENSSL="$(brew --prefix openssl)/bin/openssl"; }
+          export OPENSSL
+          "${OPENSSL}" version
+          /bin/bash --version | head -1
+          work="$(mktemp -d)"
+          mkdir "${work}/bin" && printf '#!/bin/sh\necho "route: writing to routing socket: not in table" >&2\nexit 1\n' >"${work}/bin/route" && chmod +x "${work}/bin/route"
+          P='throwaway ci passphrase only'
+          printf '%s\n%s\n' "${P}" "${P}" | PATH="${work}/bin:${PATH}" /bin/bash scripts/root-ceremony.sh init "${work}/root"
+          PATH="${work}/bin:${PATH}" /bin/bash scripts/root-ceremony.sh keyring "${work}/root" 1 internal/release/keys
+          test "$(shasum -a 256 <"${work}/root/KEYRING" | cut -c1-64)" = 0b1b33499c84434271d40d12142bfa76131c5a623bebf36062187749d7ab2e4b
+          printf '%s\n' "${P}" | PATH="${work}/bin:${PATH}" /bin/bash scripts/root-ceremony.sh sign "${work}/root"
+          /bin/bash scripts/root-ceremony.sh verify "${work}/root"
+          printf 'x' | dd of="${work}/root/KEYRING" bs=1 seek=40 conv=notrunc 2>/dev/null
+          if /bin/bash scripts/root-ceremony.sh verify "${work}/root"; then echo "a changed keyring verified" >&2; exit 1; fi
+          if printf '%s\n' "${P}" | /bin/bash scripts/root-ceremony.sh sign "${work}/root" 2>/dev/null; then
+            echo "sign ran on a machine with a default route" >&2; exit 1
+          fi
+
   # A real install in a disposable container: systemd as PID 1, a real Incus
   # daemon, real apt repositories and signing keys, the release binaries built
   # from this commit. See tests/live/run.sh for what is and is not real.

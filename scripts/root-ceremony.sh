@@ -3,7 +3,8 @@
 # The offline root key ceremony. Run it on a machine with no network: boot
 # the Arch LXC UI ISO (or any Linux with OpenSSL 3.5 or newer) with the
 # cable out and Wi-Fi off, and keep DIR on a USB stick. docs/root-key.md is
-# the whole procedure.
+# the whole procedure. It also runs on macOS with OpenSSL 3.5 or newer
+# (Homebrew; set OPENSSL to its path) and Wi-Fi off.
 #
 #   scripts/root-ceremony.sh init DIR
 #       makes the root: an SLH-DSA-SHA2-256s key and an Ed25519 key, each
@@ -38,11 +39,20 @@ ED_SPKI="302a300506032b6570032100"
 
 die() { echo "root-ceremony: $*" >&2; exit 1; }
 
+# need_offline refuses while the machine has a default route: Linux (ip)
+# or macOS (route).
 need_offline() {
-	command -v ip >/dev/null || die "no ip command, so this script cannot tell whether the machine is offline"
-	if [[ -n "$(ip -4 route show default 2>/dev/null)$(ip -6 route show default 2>/dev/null)" ]]; then
-		die "this machine has a default route. Unplug the network and turn off Wi-Fi first."
+	local routed=""
+	if [[ "$(uname -s)" == Darwin ]]; then
+		if route -n get -inet default >/dev/null 2>&1 || route -n get -inet6 default >/dev/null 2>&1; then
+			routed=yes
+		fi
+	elif command -v ip >/dev/null; then
+		routed="$(ip -4 route show default 2>/dev/null)$(ip -6 route show default 2>/dev/null)"
+	else
+		die "no ip command, so this script cannot tell whether the machine is offline"
 	fi
+	[[ -z "${routed}" ]] || die "this machine has a default route. Unplug the network and turn off Wi-Fi first."
 }
 
 need_openssl() {
@@ -50,7 +60,14 @@ need_openssl() {
 		die "$("${OPENSSL}" version 2>/dev/null || echo openssl) cannot make SLH-DSA keys; OpenSSL 3.5 or newer can."
 }
 
+# Portable helpers: the script runs on Linux and on macOS (bash 3.2, BSD
+# tools). The passphrase reaches openssl on fd 3 through a pipe (process
+# substitution); a here-string would put it in a temporary file on bash
+# before 5.1.
 hex() { od -An -v -tx1 | tr -d ' \n'; }
+fsize() { wc -c <"$1" | tr -d ' '; }
+b64() { base64 <"$1" | tr -d '\n'; }
+sha256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; }
 unhex() {
 	local i
 	for ((i = 0; i < ${#1}; i += 2)); do printf '%b' "\\x${1:i:2}"; done
@@ -61,15 +78,15 @@ unhex() {
 pubkey() {
 	local dir="$1" key="$2" prefix="$3" size="$4" out="$5" der
 	der="$(mktemp)"
-	"${OPENSSL}" pkey -in "${dir}/${key}" -passin fd:3 -pubout -outform DER -out "${der}" 3<<<"${PASS}"
+	"${OPENSSL}" pkey -in "${dir}/${key}" -passin fd:3 -pubout -outform DER -out "${der}" 3< <(printf '%s\n' "${PASS}")
 	[[ "$(head -c $((${#prefix} / 2)) "${der}" | hex)" == "${prefix}" ]] || die "${key}: unexpected public key encoding"
-	[[ "$(stat -c %s "${der}")" -eq $((${#prefix} / 2 + size)) ]] || die "${key}: unexpected public key size"
+	[[ "$(fsize "${der}")" -eq $((${#prefix} / 2 + size)) ]] || die "${key}: unexpected public key size"
 	tail -c "${size}" "${der}" >"${dir}/${out}"
 	chmod 644 "${dir}/${out}"
 	rm -f "${der}"
 }
 
-fingerprint() { cat "$1/${SLH_PUB}" "$1/${ED_PUB}" | sha256sum | cut -c1-32; }
+fingerprint() { cat "$1/${SLH_PUB}" "$1/${ED_PUB}" | sha256 | cut -c1-32; }
 
 read_pass() {
 	local again
@@ -95,9 +112,9 @@ cmd_init() {
 	# memory at 32 MB, so N stays at 16384 (16 MiB); p=64 makes each guess
 	# about 25 times the default work (2 s on a Ryzen 3950X), same memory.
 	"${OPENSSL}" genpkey -algorithm SLH-DSA-SHA2-256s |
-		"${OPENSSL}" pkcs8 -topk8 -v2 aes-256-cbc -scrypt -scrypt_N 16384 -scrypt_r 8 -scrypt_p 64 -passout fd:3 -out "${dir}/${SLH_KEY}" 3<<<"${PASS}"
+		"${OPENSSL}" pkcs8 -topk8 -v2 aes-256-cbc -scrypt -scrypt_N 16384 -scrypt_r 8 -scrypt_p 64 -passout fd:3 -out "${dir}/${SLH_KEY}" 3< <(printf '%s\n' "${PASS}")
 	"${OPENSSL}" genpkey -algorithm ED25519 |
-		"${OPENSSL}" pkcs8 -topk8 -v2 aes-256-cbc -scrypt -scrypt_N 16384 -scrypt_r 8 -scrypt_p 64 -passout fd:3 -out "${dir}/${ED_KEY}" 3<<<"${PASS}"
+		"${OPENSSL}" pkcs8 -topk8 -v2 aes-256-cbc -scrypt -scrypt_N 16384 -scrypt_r 8 -scrypt_p 64 -passout fd:3 -out "${dir}/${ED_KEY}" 3< <(printf '%s\n' "${PASS}")
 	pubkey "${dir}" "${SLH_KEY}" "${SLH_SPKI}" 64 "${SLH_PUB}"
 	pubkey "${dir}" "${ED_KEY}" "${ED_SPKI}" 32 "${ED_PUB}"
 	sync
@@ -116,15 +133,16 @@ cmd_keyring() {
 		((serial > prev)) || die "serial ${serial} is not above the current keyring's serial ${prev}"
 	fi
 	(($# > 0)) || die "name at least one folder holding release-mldsa87.pub and release-ed25519.pub"
+	mkdir -p "${dir}"
 	local out
 	out="$(mktemp)"
 	printf '%s\nserial %s\n' "${HEADER}" "${serial}" >"${out}"
 	for kd in "$@"; do
 		m="${kd}/release-mldsa87.pub" e="${kd}/release-ed25519.pub"
-		[[ "$(stat -c %s "${m}")" -eq 2592 && "$(stat -c %s "${e}")" -eq 32 ]] || die "${kd}: not a release key pair"
-		fp="$(cat "${m}" "${e}" | sha256sum | cut -c1-32)"
+		[[ -f "${m}" && -f "${e}" && "$(fsize "${m}")" -eq 2592 && "$(fsize "${e}")" -eq 32 ]] || die "${kd}: not a release key pair"
+		fp="$(cat "${m}" "${e}" | sha256 | cut -c1-32)"
 		grep -q " ${fp} " "${out}" && die "${kd}: release key ${fp} listed twice"
-		printf 'key %s %s %s\n' "${fp}" "$(base64 -w0 "${m}")" "$(base64 -w0 "${e}")" >>"${out}"
+		printf 'key %s %s %s\n' "${fp}" "$(b64 "${m}")" "$(b64 "${e}")" >>"${out}"
 	done
 	rm -f "${dir}/KEYRING.slhdsa.sig" "${dir}/KEYRING.ed25519.sig"
 	install -m 644 "${out}" "${dir}/KEYRING"
@@ -140,7 +158,7 @@ verify_one() {
 	{ unhex "${prefix}"; cat "${dir}/${pub}"; } >"${der}"
 	local opts=()
 	[[ -z "${ctx}" ]] || opts=(-pkeyopt "context-string:${ctx}")
-	"${OPENSSL}" pkeyutl -verify -pubin -keyform DER -inkey "${der}" -rawin -in "${dir}/KEYRING" -sigfile "${dir}/${sig}" "${opts[@]}" >/dev/null
+	"${OPENSSL}" pkeyutl -verify -pubin -keyform DER -inkey "${der}" -rawin -in "${dir}/KEYRING" -sigfile "${dir}/${sig}" ${opts[@]+"${opts[@]}"} >/dev/null
 	local rc=$?
 	rm -f "${der}"
 	return "${rc}"
@@ -163,9 +181,9 @@ cmd_sign() {
 	head -n1 "${dir}/KEYRING" | grep -qx "${HEADER}" || die "${dir}/KEYRING is not a keyring"
 	read_pass
 	"${OPENSSL}" pkeyutl -sign -inkey "${dir}/${SLH_KEY}" -passin fd:3 -rawin -in "${dir}/KEYRING" \
-		-out "${dir}/KEYRING.slhdsa.sig" -pkeyopt "context-string:${CONTEXT}" 3<<<"${PASS}"
+		-out "${dir}/KEYRING.slhdsa.sig" -pkeyopt "context-string:${CONTEXT}" 3< <(printf '%s\n' "${PASS}")
 	"${OPENSSL}" pkeyutl -sign -inkey "${dir}/${ED_KEY}" -passin fd:3 -rawin -in "${dir}/KEYRING" \
-		-out "${dir}/KEYRING.ed25519.sig" 3<<<"${PASS}"
+		-out "${dir}/KEYRING.ed25519.sig" 3< <(printf '%s\n' "${PASS}")
 	chmod 644 "${dir}/KEYRING.slhdsa.sig" "${dir}/KEYRING.ed25519.sig"
 	cmd_verify "${dir}"
 	sync
