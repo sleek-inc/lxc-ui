@@ -154,6 +154,7 @@ check "the app can write its log directory" as_app 'echo x >/var/log/lxc-ui/prob
 check "another local user cannot open http.sock" bash -c '! setpriv --reuid nobody --regid nogroup --clear-groups curl -s --max-time 3 --unix-socket /run/lxc-ui/http.sock http://x/'
 check "the firewall table is loaded with a drop policy" bash -c 'nft list table inet lxc-ui | grep -q "policy drop"'
 check "no unit failed" is "$(systemctl --failed --no-legend | wc -l)" 0
+systemctl --failed --no-legend --plain | awk '{print "  note  failed unit: " $1}'
 
 section "tenants"
 lxc-uictl tenant add alice@example.com --dry-run >/tmp/dry.log 2>&1
