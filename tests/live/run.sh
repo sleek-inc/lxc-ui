@@ -54,9 +54,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# systempaths=unconfined leaves /proc unmasked: with Docker's masks over
+# /proc paths, LXC cannot mount proc inside a container (Incus 7 then also
+# reports the failed container as running).
 docker run -d --name "${name}" \
 	--cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE \
-	--security-opt apparmor=unconfined --security-opt seccomp=unconfined \
+	--security-opt apparmor=unconfined --security-opt seccomp=unconfined --security-opt systempaths=unconfined \
 	--cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:exec --stop-signal SIGRTMIN+3 \
 	-e "MIRROR=${LXCUI_LIVE_UBUNTU_MIRROR:-}" -e "LXCUI_LIVE_PUBLISHED=${LXCUI_LIVE_PUBLISHED:-}" \
 	-v "${PWD}:/repo:ro" -v "${work}/ctl.test:/ctl.test:ro" -v "${work}/fakeaccess:/fakeaccess:ro" -v "${work}/keys:/keys:ro" "${image}" \

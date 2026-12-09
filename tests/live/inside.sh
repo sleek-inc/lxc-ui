@@ -223,24 +223,14 @@ else
 	printf '  note  launch through the form answered %s: %s\n' "${code}" "$(grep -o 'web-01 was not launched[^<]*' /tmp/body | head -n 1 | cut -c1-200)"
 	check "the engine's own reason is shown, not an outage message" bash -c 'grep -q "lx-callout--danger" /tmp/body && ! grep -q "cannot reach the container engine" /tmp/body'
 	# Carry on with an instance that exists but is not running.
-	{
-		echo "== lxc.log of the failed start"
-		tail -n 30 /var/log/incus/alice_web-01/lxc.log 2>&1
-		echo "== incus delete"
-		incus delete web-01 --project alice --force 2>&1
-		echo "exit $?"
-		echo "== incus init"
-		incus init images:alpine/3.22 web-01 --project alice -c limits.memory=512MiB -c user.lxcui.image=alpine/3.22 2>&1
-		echo "exit $?"
-		echo "== incus list"
-		incus list --project alice -f csv -c nst 2>&1
-		incus config show web-01 --project alice 2>&1 | grep -E "image|limits|idmap|status" 
-	} >/tmp/fallback.log
-	sed 's/^/        /' /tmp/fallback.log
+	printf '  note  %s\n' "$(grep -m1 ERROR /var/log/incus/alice_web-01/lxc.log 2>/dev/null | cut -c1-200)"
+	# Incus 7 can keep a container whose start failed marked as running.
+	incus stop web-01 --project alice --force >/dev/null 2>&1
+	incus delete web-01 --project alice --force >/dev/null 2>&1
+	incus init images:alpine/3.22 web-01 --project alice -c limits.memory=512MiB -c user.lxcui.image=alpine/3.22 >/dev/null 2>&1
 fi
 check "the instance shows on the list" bash -c '[[ "$(web "$1" GET /p/alice/instances)" == 200 ]] && grep -q "/p/alice/instances/web-01\">web-01</a>" /tmp/body && grep -q "1 of 10" /tmp/body' _ "${A}"
 check "its Overview shows the real image, memory limit and uid range" bash -c '[[ "$(web "$1" GET /p/alice/instances/web-01)" == 200 ]] && grep -q "<dd>alpine/3.22</dd>" /tmp/body && grep -q "of 512 MiB" /tmp/body && grep -Eq "class=\"lx-copy\" type=\"button\">1[0-9]{6,}</button>" /tmp/body' _ "${A}"
-printf '  note  overview answered %s: %s\n' "$(web "${A}" GET /p/alice/instances/web-01)" "$(grep -oE '<dd>[^<]*</dd>|of [0-9]+ [MG]iB|lx-copy" type="button">[^<]*|lx-callout[^>]*>[^<]*' /tmp/body | tr '\n' ' ' | cut -c1-500)"
 check "its Config shows what the project policy fixed" bash -c '[[ "$(web "$1" GET /p/alice/instances/web-01/config)" == 200 ]] && grep -q "<dt>security.idmap.isolated</dt><dd>true</dd>" /tmp/body && grep -q "<dt>limits.memory</dt><dd>512MiB</dd>" /tmp/body' _ "${A}"
 if ((STARTED)); then
 	check "it is running, with an address on alice's own bridge" bash -c 'for _ in $(seq 1 30); do web "$1" GET /p/alice/instances/web-01 >/dev/null; grep -q "lx-status--running" /tmp/body && grep -Eq ">10\.87\.1\.[0-9]+</button>" /tmp/body && exit 0; sleep 2; done; exit 1' _ "${A}"
@@ -276,7 +266,6 @@ if ((STARTED)); then
 fi
 tok="$(csrf "${A}" /p/alice/instances/web-01/snapshots)"
 check "a snapshot through the page" bash -c '[[ "$(web "$1" POST /p/alice/instances/web-01/snapshots -d "csrf=$2")" == 303 ]] && incus snapshot list web-01 --project alice -f csv | grep -q "^snap0,"' _ "${A}" "${tok}"
-printf '  note  snapshots: %s\n' "$(incus snapshot list web-01 --project alice -f csv 2>&1 | tr '\n' ' ' | cut -c1-300)"
 check "the Snapshots tab lists it" bash -c '[[ "$(web "$1" GET /p/alice/instances/web-01/snapshots)" == 200 ]] && grep -q ">snap0</button>" /tmp/body' _ "${A}"
 check "bob cannot delete alice's instance, even with his own valid form token" bash -c 't="$(csrf "$1" /p/bob/instances/new)"; [[ "$(web "$1" POST /p/alice/instances/web-01 -d "csrf=${t}&do=delete&confirm=web-01")" == 403 ]] && incus config show web-01 --project alice >/dev/null' _ "${B}"
 tok="$(csrf "${A}" /p/alice/instances/web-01)"
