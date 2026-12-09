@@ -18,6 +18,12 @@
 #       signs DIR/KEYRING with both root keys and checks both signatures.
 #   scripts/root-ceremony.sh verify DIR
 #       checks both signatures on DIR/KEYRING and prints what it lists.
+#   scripts/root-ceremony.sh first DIR PUBDIR KEYDIR...
+#       the first ceremony in one go, with the passphrase typed twice: init
+#       DIR, keyring 1 of the pairs in KEYDIR, sign, and copy the five
+#       public files to PUBDIR. scripts/root-first.sh wraps it.
+#   scripts/root-ceremony.sh offline
+#       exits 0 when this machine counts as offline, else says why.
 #
 # Only these leave the stick: root-slhdsa-sha2-256s.pub, root-ed25519.pub,
 # KEYRING, KEYRING.slhdsa.sig, KEYRING.ed25519.sig. The two *.key.pem files
@@ -26,6 +32,8 @@ set -euo pipefail
 umask 077
 
 OPENSSL="${OPENSSL:-openssl}"
+PASS=""
+PUBLIC_FILES="root-slhdsa-sha2-256s.pub root-ed25519.pub KEYRING KEYRING.slhdsa.sig KEYRING.ed25519.sig"
 CONTEXT="sleek-inc/keyring/v1"
 HEADER="sleek-inc release keyring v1"
 SLH_KEY="root-slhdsa-sha2-256s.key.pem"
@@ -93,8 +101,11 @@ pubkey() {
 
 fingerprint() { cat "$1/${SLH_PUB}" "$1/${ED_PUB}" | sha256 | cut -c1-32; }
 
+# read_pass asks for the passphrase. Within one run (first), a passphrase
+# already typed is used again rather than asked twice.
 read_pass() {
 	local again
+	[[ "${1:-}" == new || -z "${PASS}" ]] || return 0
 	read -rsp "Root passphrase: " PASS && echo
 	if [[ "${1:-}" == new ]]; then
 		((${#PASS} >= 20)) || die "use at least 20 characters (six random words is good)"
@@ -194,10 +205,27 @@ cmd_sign() {
 	sync
 }
 
+cmd_first() {
+	local dir="$1" pub="$2" f
+	shift 2
+	[[ ! -e "${dir}" ]] || die "${dir} exists; move it aside first"
+	[[ ! -e "${pub}" ]] || die "${pub} exists; move it aside first"
+	cmd_init "${dir}"
+	cmd_keyring "${dir}" 1 "$@"
+	cmd_sign "${dir}"
+	mkdir -p "${pub}"
+	for f in ${PUBLIC_FILES}; do
+		install -m 644 "${dir}/${f}" "${pub}/${f}"
+	done
+	sync
+}
+
 case "${1:-}" in
+offline) (($# == 1)) || die "usage: $0 offline"; need_offline ;;
+first) (($# >= 4)) || die "usage: $0 first DIR PUBDIR KEYDIR..."; cmd_first "${@:2}" ;;
 init) (($# == 2)) || die "usage: $0 init DIR"; cmd_init "$2" ;;
 keyring) (($# >= 4)) || die "usage: $0 keyring DIR SERIAL KEYDIR..."; cmd_keyring "${@:2}" ;;
 sign) (($# == 2)) || die "usage: $0 sign DIR"; cmd_sign "$2" ;;
 verify) (($# == 2)) || die "usage: $0 verify DIR"; cmd_verify "$2" ;;
-*) die "usage: $0 init DIR | keyring DIR SERIAL KEYDIR... | sign DIR | verify DIR" ;;
+*) die "usage: $0 init DIR | keyring DIR SERIAL KEYDIR... | sign DIR | verify DIR | first DIR PUBDIR KEYDIR... | offline" ;;
 esac
