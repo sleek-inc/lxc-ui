@@ -154,6 +154,7 @@ check "the app can write its log directory" as_app 'echo x >/var/log/lxc-ui/prob
 check "another local user cannot open http.sock" bash -c '! setpriv --reuid nobody --regid nogroup --clear-groups curl -s --max-time 3 --unix-socket /run/lxc-ui/http.sock http://x/'
 check "the firewall table is loaded with a drop policy" bash -c 'nft list table inet lxc-ui | grep -q "policy drop"'
 check "no unit failed" is "$(systemctl --failed --no-legend | wc -l)" 0
+systemctl --failed --no-legend --plain | awk '{print "  note  failed unit: " $1}'
 
 section "tenants"
 lxc-uictl tenant add alice@example.com --dry-run >/tmp/dry.log 2>&1
@@ -223,6 +224,9 @@ else
 	printf '  note  launch through the form answered %s: %s\n' "${code}" "$(grep -o 'web-01 was not launched[^<]*' /tmp/body | head -n 1 | cut -c1-200)"
 	check "the engine's own reason is shown, not an outage message" bash -c 'grep -q "lx-callout--danger" /tmp/body && ! grep -q "cannot reach the container engine" /tmp/body'
 	# Carry on with an instance that exists but is not running.
+	printf '  note  %s\n' "$(grep -m1 ERROR /var/log/incus/alice_web-01/lxc.log 2>/dev/null | cut -c1-200)"
+	# Incus 7 can keep a container whose start failed marked as running.
+	incus stop web-01 --project alice --force >/dev/null 2>&1
 	incus delete web-01 --project alice --force >/dev/null 2>&1
 	incus init images:alpine/3.22 web-01 --project alice -c limits.memory=512MiB -c user.lxcui.image=alpine/3.22 >/dev/null 2>&1
 fi

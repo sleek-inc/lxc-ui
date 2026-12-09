@@ -54,9 +54,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Privileged, so /proc and /sys are unmasked and writable: with Docker's
+# masks and its read-only /sys, LXC cannot mount proc or sysfs inside a
+# container, and Incus 7 then reports the failed container as running.
 docker run -d --name "${name}" \
-	--cap-add SYS_ADMIN --cap-add NET_ADMIN --cap-add SYS_PTRACE \
-	--security-opt apparmor=unconfined --security-opt seccomp=unconfined \
+	--privileged \
 	--cgroupns=private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:exec --stop-signal SIGRTMIN+3 \
 	-e "MIRROR=${LXCUI_LIVE_UBUNTU_MIRROR:-}" -e "LXCUI_LIVE_PUBLISHED=${LXCUI_LIVE_PUBLISHED:-}" \
 	-v "${PWD}:/repo:ro" -v "${work}/ctl.test:/ctl.test:ro" -v "${work}/fakeaccess:/fakeaccess:ro" -v "${work}/keys:/keys:ro" "${image}" \
@@ -66,6 +68,10 @@ docker run -d --name "${name}" \
 		fi
 		apt-get update -q >/dev/null &&
 		apt-get install -y -q --no-install-recommends systemd systemd-sysv dbus procps curl ca-certificates util-linux >/dev/null 2>&1
+		# A privileged container sees the runner'"'"'s ttys and cannot load
+		# kernel modules; nothing the test checks needs either.
+		ln -sf /dev/null /etc/systemd/system/getty@tty1.service
+		ln -sf /dev/null /etc/systemd/system/systemd-modules-load.service
 		mount -o remount,rw /sys/fs/cgroup
 		mount -o remount,rw /proc/sys 2>/dev/null
 		exec /sbin/init' >/dev/null
