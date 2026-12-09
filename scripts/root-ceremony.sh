@@ -39,20 +39,25 @@ ED_SPKI="302a300506032b6570032100"
 
 die() { echo "root-ceremony: $*" >&2; exit 1; }
 
-# need_offline refuses while the machine has a default route: Linux (ip)
-# or macOS (route).
+# need_offline refuses while the machine can reach a network. On Linux:
+# while it has a default route. On macOS, where the system keeps
+# interface-scoped default routes on its own utun interfaces even with every
+# network off, it refuses while any interface holds an address other than
+# loopback or link-local, and names it.
 need_offline() {
-	local routed=""
 	if [[ "$(uname -s)" == Darwin ]]; then
-		if route -n get -inet default >/dev/null 2>&1 || route -n get -inet6 default >/dev/null 2>&1; then
-			routed=yes
-		fi
-	elif command -v ip >/dev/null; then
-		routed="$(ip -4 route show default 2>/dev/null)$(ip -6 route show default 2>/dev/null)"
-	else
-		die "no ip command, so this script cannot tell whether the machine is offline"
+		local held
+		held="$(ifconfig | awk '
+			/^[^ \t]/ { iface = $1; sub(":$", "", iface) }
+			$1 == "inet" && $2 !~ /^127\./ && $2 !~ /^169\.254\./ { print "  " iface " " $2 }
+			$1 == "inet6" && $2 !~ /^::1$/ && $2 !~ /^fe80:/ { print "  " iface " " $2 }')"
+		[[ -z "${held}" ]] || die "this Mac is still on a network:"$'\n'"${held}"$'\n'"Turn off Wi-Fi, unplug cables, and quit any VPN app (Tailscale, WARP), then run this again."
+		return 0
 	fi
-	[[ -z "${routed}" ]] || die "this machine has a default route. Unplug the network and turn off Wi-Fi first."
+	command -v ip >/dev/null || die "no ip command, so this script cannot tell whether the machine is offline"
+	if [[ -n "$(ip -4 route show default 2>/dev/null)$(ip -6 route show default 2>/dev/null)" ]]; then
+		die "this machine has a default route. Unplug the network and turn off Wi-Fi first."
+	fi
 }
 
 need_openssl() {

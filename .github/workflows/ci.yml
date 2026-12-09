@@ -110,7 +110,8 @@ jobs:
           if [ -f internal/release/keys/KEYRING ]; then scripts/root-ceremony.sh verify internal/release/keys; fi
 
   # The same ceremony on macOS with the system bash (3.2) and BSD tools, and
-  # Homebrew's OpenSSL. A stand-in route says the runner has no default route.
+  # Homebrew's OpenSSL. A stand-in ifconfig shows what an offline Mac shows:
+  # loopback, and link-local addresses on the system's own utun interfaces.
   root-ceremony-macos:
     runs-on: macos-15
     steps:
@@ -130,7 +131,22 @@ jobs:
           "${OPENSSL}" version
           /bin/bash --version | head -1
           work="$(mktemp -d)"
-          mkdir "${work}/bin" && printf '#!/bin/sh\necho "route: writing to routing socket: not in table" >&2\nexit 1\n' >"${work}/bin/route" && chmod +x "${work}/bin/route"
+          mkdir "${work}/bin"
+          cat >"${work}/bin/ifconfig" <<'IFC'
+          #!/bin/sh
+          cat <<'OUT'
+          lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+          	inet 127.0.0.1 netmask 0xff000000
+          	inet6 ::1 prefixlen 128
+          	inet6 fe80::1%lo0 prefixlen 64 scopeid 0x1
+          en0: flags=8822<BROADCAST,SMART,SIMPLEX,MULTICAST> mtu 1500
+          	ether 3c:22:fb:00:00:01
+          	status: inactive
+          utun0: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380
+          	inet6 fe80::a1b2:c3d4:e5f6:1%utun0 prefixlen 64 scopeid 0x10
+          OUT
+          IFC
+          chmod +x "${work}/bin/ifconfig"
           P='throwaway ci passphrase only'
           printf '%s\n%s\n' "${P}" "${P}" | PATH="${work}/bin:${PATH}" /bin/bash scripts/root-ceremony.sh init "${work}/root"
           PATH="${work}/bin:${PATH}" /bin/bash scripts/root-ceremony.sh keyring "${work}/root" 1 internal/release/keys
@@ -140,7 +156,7 @@ jobs:
           printf 'x' | dd of="${work}/root/KEYRING" bs=1 seek=40 conv=notrunc 2>/dev/null
           if /bin/bash scripts/root-ceremony.sh verify "${work}/root"; then echo "a changed keyring verified" >&2; exit 1; fi
           if printf '%s\n' "${P}" | /bin/bash scripts/root-ceremony.sh sign "${work}/root" 2>/dev/null; then
-            echo "sign ran on a machine with a default route" >&2; exit 1
+            echo "sign ran on a Mac that is online" >&2; exit 1
           fi
 
   # A real install in a disposable container: systemd as PID 1, a real Incus
