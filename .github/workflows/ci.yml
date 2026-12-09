@@ -109,6 +109,96 @@ jobs:
           fi
           if [ -f internal/release/keys/KEYRING ]; then scripts/root-ceremony.sh verify internal/release/keys; fi
 
+  # The same ceremony on macOS with the system bash (3.2) and BSD tools, and
+  # Homebrew's OpenSSL. A stand-in ifconfig shows what an offline Mac shows:
+  # loopback, and link-local addresses on the system's own utun interfaces.
+  root-ceremony-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Ceremony dry run on macOS
+        shell: /bin/bash -euo pipefail {0}
+        run: |
+          OPENSSL=""
+          for f in openssl@4 openssl@3 openssl; do
+            p="$(brew --prefix "${f}" 2>/dev/null)/bin/openssl" || continue
+            if [[ -x "${p}" ]] && "${p}" list -signature-algorithms | grep -q SLH-DSA-SHA2-256s; then OPENSSL="${p}"; break; fi
+          done
+          [[ -n "${OPENSSL}" ]] || { brew install openssl >/dev/null; OPENSSL="$(brew --prefix openssl)/bin/openssl"; }
+          export OPENSSL
+          "${OPENSSL}" version
+          /bin/bash --version | head -1
+          work="$(mktemp -d)"
+          mkdir "${work}/bin"
+          cat >"${work}/bin/ifconfig" <<'IFC'
+          #!/bin/sh
+          cat <<'OUT'
+          lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+          	inet 127.0.0.1 netmask 0xff000000
+          	inet6 ::1 prefixlen 128
+          	inet6 fe80::1%lo0 prefixlen 64 scopeid 0x1
+          en0: flags=8822<BROADCAST,SMART,SIMPLEX,MULTICAST> mtu 1500
+          	ether 3c:22:fb:00:00:01
+          	status: inactive
+          utun0: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380
+          	inet6 fe80::a1b2:c3d4:e5f6:1%utun0 prefixlen 64 scopeid 0x10
+          OUT
+          IFC
+          chmod +x "${work}/bin/ifconfig"
+          P='throwaway ci passphrase only'
+          printf '%s\n%s\n' "${P}" "${P}" | PATH="${work}/bin:${PATH}" /bin/bash scripts/root-ceremony.sh init "${work}/root"
+          PATH="${work}/bin:${PATH}" /bin/bash scripts/root-ceremony.sh keyring "${work}/root" 1 internal/release/keys
+          test "$(shasum -a 256 <"${work}/root/KEYRING" | cut -c1-64)" = 0b1b33499c84434271d40d12142bfa76131c5a623bebf36062187749d7ab2e4b
+          printf '%s\n' "${P}" | PATH="${work}/bin:${PATH}" /bin/bash scripts/root-ceremony.sh sign "${work}/root"
+          /bin/bash scripts/root-ceremony.sh verify "${work}/root"
+          printf 'x' | dd of="${work}/root/KEYRING" bs=1 seek=40 conv=notrunc 2>/dev/null
+          if /bin/bash scripts/root-ceremony.sh verify "${work}/root"; then echo "a changed keyring verified" >&2; exit 1; fi
+          if printf '%s\n' "${P}" | /bin/bash scripts/root-ceremony.sh sign "${work}/root" 2>/dev/null; then
+            echo "sign ran on a Mac that is online" >&2; exit 1
+          fi
+
+  # The one-command first ceremony on macOS, as a person runs it: root-first.sh
+  # fetches root-ceremony.sh at this commit and the release keys and checks
+  # their hashes, waits until the Mac is offline (a stand-in ifconfig says
+  # online twice, then offline), moves an earlier root aside, and makes and
+  # signs the root with the passphrase typed twice.
+  root-first-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: root-first.sh end to end
+        shell: /bin/bash -euo pipefail {0}
+        env:
+          REV: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          work="$(mktemp -d)"
+          mkdir "${work}/bin" "${work}/home"
+          cat >"${work}/bin/ifconfig" <<'IFC'
+          #!/bin/sh
+          n="$(cat "${IFC_COUNT}" 2>/dev/null || echo 0)"; echo $((n + 1)) >"${IFC_COUNT}"
+          echo 'lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384'
+          printf '\tinet 127.0.0.1 netmask 0xff000000\n'
+          echo 'en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500'
+          if [ "${n}" -lt 2 ]; then printf '\tinet 192.168.1.23 netmask 0xffffff00\n'; fi
+          IFC
+          chmod +x "${work}/bin/ifconfig"
+          export IFC_COUNT="${work}/count" HOME="${work}/home"
+          mkdir "${HOME}/lxc-ui-root" && touch "${HOME}/lxc-ui-root/earlier"
+          P='throwaway ci passphrase only'
+          printf '%s\n%s\n' "${P}" "${P}" | PATH="${work}/bin:${PATH}" /bin/bash scripts/root-first.sh "${REV}" | tee "${work}/out"
+          test "$(cat "${work}/count")" -ge 3
+          ls "${HOME}"/lxc-ui-root.old-*/earlier
+          test "$(ls "${HOME}/lxc-ui-root-public" | wc -l | tr -d ' ')" -eq 5
+          test -f "${HOME}/lxc-ui-root/root-slhdsa-sha2-256s.key.pem" -a -f "${HOME}/lxc-ui-root/root-ed25519.key.pem"
+          if ls "${HOME}/lxc-ui-root-public" | grep -q key.pem; then echo "a private key reached the public folder" >&2; exit 1; fi
+          test "$(shasum -a 256 <"${HOME}/lxc-ui-root-public/KEYRING" | cut -c1-64)" = 0b1b33499c84434271d40d12142bfa76131c5a623bebf36062187749d7ab2e4b
+          OPENSSL="$(sed -n 's/^using \(.*\) (OpenSSL.*/\1/p' "${work}/out")" /bin/bash scripts/root-ceremony.sh verify "${HOME}/lxc-ui-root-public"
+          grep -q "Root fingerprint: $(cat "${HOME}/lxc-ui-root-public/root-slhdsa-sha2-256s.pub" "${HOME}/lxc-ui-root-public/root-ed25519.pub" | shasum -a 256 | cut -c1-32)" "${work}/out"
+
   # A real install in a disposable container: systemd as PID 1, a real Incus
   # daemon, real apt repositories and signing keys, the release binaries built
   # from this commit. See tests/live/run.sh for what is and is not real.
