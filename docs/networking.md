@@ -21,7 +21,7 @@ A granted tenant gets a slice of the range (16 addresses unless `--addresses` sa
 
 | Choice | What the container gets |
 |---|---|
-| LAN, fixed address (default) | An address from the tenant's slice, prefilled with the first free one, plus the LAN's prefix, gateway and DNS, written through `cloud-init.network-config`. The image's `/cloud` variant is used for this. |
+| LAN, fixed address (default) | An address from the tenant's slice, prefilled with the first free one, plus the LAN's prefix, gateway and DNS, written through `cloud-init.network-config`. The image's `/cloud` variant is used for this. Alpine's cloud-init ignores the name servers there, so on Alpine they are also written through `cloud-init.user-data`. |
 | LAN, address from the LAN's DHCP | The LAN's own DHCP server picks. |
 | Private, behind NAT | The tenant's bridge, as above. |
 

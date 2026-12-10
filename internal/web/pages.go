@@ -184,6 +184,9 @@ func launchCommand(in launchInput, project string) string {
 	switch in.Net {
 	case netStatic:
 		image, extra = incus.CloudVariant(in.Image), " --network "+lan.Network+" -c cloud-init.network-config=…"
+		if lan.NeedsUserData(in.Image) {
+			extra += " -c cloud-init.user-data=…"
+		}
 	case netDHCP:
 		extra = " --network " + lan.Network
 	}
@@ -387,7 +390,7 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request, id identity.Iden
 			return
 		}
 		addr := netip.MustParseAddr(in.Address)
-		nic = incus.NIC{Network: lan.Network, Address: addr.String(), NetworkConfig: grant.NetworkConfig(addr)}
+		nic = incus.NIC{Network: lan.Network, Address: addr.String(), NetworkConfig: grant.NetworkConfig(addr), UserData: grant.UserData(in.Image)}
 	}
 	if err := limits.CheckLaunch(id.Project(), lim, incus.Usage(list), memory); err != nil {
 		if errors.Is(err, limits.ErrMemoryLimit) {

@@ -53,7 +53,8 @@ type File struct {
 func Defaults() File {
 	return File{
 		IncusURL: DefaultIncus, IncusServerCert: DefaultPin, TenantsMap: DefaultMap, TenantsDir: DefaultTenants, AuditLog: DefaultAudit,
-		Images:        []string{"ubuntu/24.04", "debian/13", "alpine/3.22"},
+		Images: []string{"ubuntu/24.04", "ubuntu/26.04", "debian/13", "alpine/3.25", "fedora/45",
+			"archlinux", "rockylinux/10", "almalinux/10", "opensuse/16.1"},
 		MemoryOptions: []string{"512MiB", "1GiB", "2GiB", "4GiB"},
 	}
 }

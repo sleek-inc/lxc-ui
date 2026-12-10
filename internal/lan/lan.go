@@ -325,6 +325,11 @@ func last(p netip.Prefix) netip.Addr {
 // NetworkConfig is the cloud-init network configuration (version 2) that
 // gives eth0 a fixed address. Every value in it has been parsed as an
 // address, so nothing a tenant types reaches the YAML unchecked.
+//
+// The default route is written as 0.0.0.0/0, not "default": the cloud-init
+// in Debian 13, openSUSE Leap 16 and Rocky and AlmaLinux 9 and 10 rejects
+// "default" as an address and leaves the container without a network, or
+// on a DHCP address the console does not know about.
 func (g Grant) NetworkConfig(addr netip.Addr) string {
 	dns := make([]string, 0, len(g.DNS))
 	for _, d := range g.DNS {
@@ -337,9 +342,33 @@ ethernets:
     dhcp4: false
     addresses: [%s/%d]
     routes:
-      - to: default
+      - to: 0.0.0.0/0
         via: %s
     nameservers:
       addresses: [%s]
 `, addr, g.Subnet.Bits(), g.Gateway, strings.Join(dns, ", "))
 }
+
+// UserData is cloud-init user data that writes the grant's name servers to
+// /etc/resolv.conf, for images whose cloud-init ignores the name servers in
+// NetworkConfig. It is empty for every other image. Alpine's is the one that
+// needs it: its network renderer drops them, which leaves a container with a
+// fixed address and no DNS.
+func (g Grant) UserData(image string) string {
+	if !NeedsUserData(image) {
+		return ""
+	}
+	dns := make([]string, 0, len(g.DNS))
+	for _, d := range g.DNS {
+		dns = append(dns, d.String())
+	}
+	sort.Strings(dns)
+	return fmt.Sprintf(`#cloud-config
+manage_resolv_conf: true
+resolv_conf:
+  nameservers: [%s]
+`, strings.Join(dns, ", "))
+}
+
+// NeedsUserData reports whether a fixed address on image also needs UserData.
+func NeedsUserData(image string) bool { return strings.HasPrefix(image, "alpine/") }

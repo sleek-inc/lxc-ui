@@ -61,7 +61,7 @@ func TestLaunchOnTheLAN(t *testing.T) {
 	cfg, devs := w.d.InstanceSpec("alice", "web-01")
 	if devs["eth0"]["network"] != lan.Network || cfg[incus.KeyLANAddress] != "192.168.1.225" ||
 		!strings.Contains(cfg[incus.KeyNetworkConfig], "addresses: [192.168.1.225/24]") ||
-		cfg["image.description"] != "debian/13/cloud (fake)" || cfg[incus.KeyImage] != "debian/13" {
+		cfg["image.description"] != "debian/13/cloud (fake)" || cfg[incus.KeyImage] != "debian/13" || cfg[incus.KeyUserData] != "" {
 		t.Fatalf("static launch made config %v devices %v", cfg, devs)
 	}
 	has(t, w.get(alice, "/p/alice/instances/web-01"), `192.168.1.225`)
@@ -113,5 +113,26 @@ func TestStaticAddressValuesCannotInjectYAML(t *testing.T) {
 		"address", "192.168.1.230]\n    gateway4: 10.0.0.1 #")
 	if got.code != http.StatusUnprocessableEntity || w.d.InstanceNames("alice") != nil {
 		t.Fatalf("an address with YAML in it was accepted: %d", got.code)
+	}
+}
+
+// Alpine's cloud-init drops the name servers in the network configuration, so
+// a fixed address on Alpine also gets them as user data.
+func TestFixedAddressOnAlpineAlsoSetsNameServers(t *testing.T) {
+	w := newWorld(t)
+	w.grantLAN("alice", "192.168.1.224/28")
+	p := "/p/alice/instances/new"
+	got := w.post(alice, p, p, "name", "web-01", "image", "alpine/3.22", "memory", "536870912", "network", "lan-static", "address", "192.168.1.225")
+	if got.code != http.StatusSeeOther {
+		t.Fatalf("static launch = %d\n%s", got.code, got.body)
+	}
+	cfg, _ := w.d.InstanceSpec("alice", "web-01")
+	if cfg["image.description"] != "alpine/3.22/cloud (fake)" || !strings.Contains(cfg[incus.KeyNetworkConfig], "addresses: [192.168.1.225/24]") ||
+		!strings.Contains(cfg[incus.KeyUserData], "nameservers: [192.168.1.1]") {
+		t.Fatalf("alpine static launch made config %v", cfg)
+	}
+	if got := launchCommand(launchInput{Name: "web-01", Image: "alpine/3.22", Net: netStatic, Memory: 1 << 30}, "alice"); !strings.HasSuffix(got,
+		"-c cloud-init.network-config=… -c cloud-init.user-data=…") {
+		t.Fatalf("command = %q", got)
 	}
 }
