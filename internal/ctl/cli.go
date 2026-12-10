@@ -40,6 +40,8 @@ Used by install.sh:
   lxc-uictl setup host --ssh-ports LIST --admin USER --kit-dir DIR
   lxc-uictl setup pin | setup map | setup kit
   lxc-uictl edge apply --hostname NAME --email ADDRESS     (token in CLOUDFLARE_API_TOKEN)
+
+The official LXC UI website, with the docs: https://lxc-ui.sleek-inc.app
 `
 
 // errUsage marks a mistake in how the command was called.

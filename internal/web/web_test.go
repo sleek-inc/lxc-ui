@@ -815,8 +815,9 @@ func TestMissingCertificateDoesNotFallBack(t *testing.T) {
 // ---- design system rules, checked on every screen ----
 
 var (
-	classRE  = regexp.MustCompile(`class="([^"]*)"`)
-	inlineRE = regexp.MustCompile(`(?i)<style|\sstyle=|\son[a-z]+=|<script(?:\s+[^>]*)?>[^<]+|javascript:|https?://`)
+	classRE          = regexp.MustCompile(`class="([^"]*)"`)
+	officialSiteLink = `<a href="https://lxc-ui.sleek-inc.app">`
+	inlineRE         = regexp.MustCompile(`(?i)<style|\sstyle=|\son[a-z]+=|<script(?:\s+[^>]*)?>[^<]+|javascript:|https?://`)
 )
 
 func TestScreensUseOnlyTheDesignSystem(t *testing.T) {
@@ -874,7 +875,13 @@ func TestScreensUseOnlyTheDesignSystem(t *testing.T) {
 				}
 			}
 		}
-		if m := inlineRE.FindString(got.body); m != "" {
+		// The footer's link to the official LXC UI website is the one
+		// absolute URL a screen may hold: a link out, never something the
+		// page loads.
+		if n := strings.Count(got.body, officialSiteLink); n != 1 {
+			t.Errorf("%s: want the official website link once, found %d", addr, n)
+		}
+		if m := inlineRE.FindString(strings.Replace(got.body, officialSiteLink, "", 1)); m != "" {
 			t.Errorf("%s: inline style, script, handler or absolute URL found: %q", addr, m)
 		}
 		if n := strings.Count(got.body, "lx-btn--primary"); n > 2 {

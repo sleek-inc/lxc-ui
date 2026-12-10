@@ -832,12 +832,16 @@ lxc-ui ${LXCUI_TAG} is installed and every check passed.
      with no project yet is answered with 403; that is expected.
   3. Add the first tenant from Claude Code with /lxc-tenant-add EMAIL,
      or directly: sudo lxc-uictl tenant add EMAIL
+
+Docs for running it day to day are on the official LXC UI website:
+https://lxc-ui.sleek-inc.app/docs/
 EOF
 }
 
 main() {
 	trap cleanup EXIT
 	printf 'lxc-ui %s installer (github.com/%s)\n' "${LXCUI_TAG}" "${LXCUI_REPO}"
+	printf 'The official LXC UI website, with the docs: https://lxc-ui.sleek-inc.app\n'
 	phase_preflight
 	phase_packages
 	phase_engine

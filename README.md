@@ -4,6 +4,8 @@ Give people their own Linux containers on your machine, without handing out SSH 
 
 LXC UI is a multi-tenant web console for LXC containers on your own Linux host. Invite friends, family, a team or clients by email. Each of them logs in through Cloudflare Access and gets a project of their own, where they launch, start, stop, snapshot and delete containers in the browser. They see that project and nothing else. You run the machine from Claude Code on the host, with one admin program, `lxc-uictl`.
 
+The official LXC UI website is **[lxc-ui.sleek-inc.app](https://lxc-ui.sleek-inc.app)**, with the docs at [lxc-ui.sleek-inc.app/docs](https://lxc-ui.sleek-inc.app/docs/). LXC UI OS, an Arch Linux based image that installs LXC UI on bare metal or a VM, is at [lxc-ui.sleek-inc.app/os](https://lxc-ui.sleek-inc.app/os/).
+
 ## What you get
 
 - **Containers for everyone, one host.** Each tenant is a restricted Incus project with its own network and its own certificate. `/lxc-tenant-add alice@example.com` previews what it will create for a new tenant, then creates it.

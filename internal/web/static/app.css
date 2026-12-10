@@ -36,3 +36,7 @@
 /* bundle.css styles quiet buttons as .lx-btn--quiet only, which loses to
    .lx a.lx-btn when the quiet button is a link such as Cancel. */
 .lx a.lx-btn--quiet{color:var(--ink-muted);background:none;border-color:transparent}
+/* The one line under every page that names the official LXC UI website. */
+.lx-foot{max-width:var(--content-max);margin:0 auto;padding:0 var(--space-4) var(--space-6);font-size:13px;line-height:20px;color:var(--ink-faint)}
+.lx .lx-foot a{color:var(--ink-muted)}
+.lx .lx-foot a:hover{color:var(--ink)}

@@ -60,6 +60,7 @@ cat >"${out}/index.html" <<HTML
 <meta charset="utf-8">
 <title>lxc-ui releases</title>
 <h1>lxc-ui releases</h1>
+<p>The official LXC UI website, with the docs, is <a href="https://lxc-ui.sleek-inc.app">lxc-ui.sleek-inc.app</a>. This site only serves the signed release files.</p>
 <p>Latest: <a href="releases/${latest}/">${latest}</a>.
 Install with <code>curl -fsSL https://sleek-inc.github.io/lxc-ui/releases/${latest}/install.sh | sudo bash</code>.</p>
 <p>Signed releases on this site: $(cd "${out}/releases" && find . -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V -r | sed 's|.*|<a href="releases/&/SHA256SUMS">&</a>|' | paste -sd ' ' -).</p>
