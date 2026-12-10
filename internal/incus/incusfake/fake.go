@@ -117,11 +117,21 @@ type Daemon struct {
 	servers []*http.Server
 }
 
+// images is what the fake's image server publishes: each alias the default
+// config offers, the older ones tests still use, and every /cloud variant.
+func images() map[string]bool {
+	m := map[string]bool{}
+	for _, a := range []string{"ubuntu/24.04", "ubuntu/26.04", "debian/13", "alpine/3.22", "alpine/3.25", "fedora/45",
+		"archlinux", "rockylinux/10", "almalinux/10", "opensuse/16.1"} {
+		m[a], m[a+"/cloud"] = true, true
+	}
+	return m
+}
+
 // Start runs a daemon with its socket in dir. Call Close when done.
 func Start(dir string) (*Daemon, error) {
 	d := &Daemon{
-		Images: map[string]bool{"debian/13": true, "ubuntu/24.04": true, "alpine/3.22": true,
-			"debian/13/cloud": true, "ubuntu/24.04/cloud": true, "alpine/3.22/cloud": true},
+		Images:   images(),
 		config:   map[string]string{"core.https_address": "127.0.0.1:8443"},
 		projects: map[string]*project{},
 		certs:    map[string]*incus.Certificate{},

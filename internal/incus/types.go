@@ -18,6 +18,8 @@ const (
 	KeyLANAddress = "user.lxcui.lan.address"
 	// KeyNetworkConfig is cloud-init's network configuration.
 	KeyNetworkConfig = "cloud-init.network-config"
+	// KeyUserData is cloud-init's user data.
+	KeyUserData = "cloud-init.user-data"
 )
 
 // ImageServer is the only image source lxc-ui ever names. Tenants choose an

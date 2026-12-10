@@ -73,6 +73,9 @@ type NIC struct {
 	// NetworkConfig is cloud-init network configuration for a fixed
 	// address; empty means the image's own DHCP client asks for one.
 	NetworkConfig string
+	// UserData is cloud-init user data sent with NetworkConfig, for images
+	// that need more than the network configuration; usually empty.
+	UserData string
 	// Address is recorded on the instance next to NetworkConfig, so the
 	// console knows which addresses its tenant has handed out.
 	Address string
@@ -104,6 +107,9 @@ func (c *ProjectClient) Launch(ctx context.Context, name, image string, memory i
 		post.Source.Alias = CloudVariant(image)
 		post.Config[KeyNetworkConfig] = nic.NetworkConfig
 		post.Config[KeyLANAddress] = nic.Address
+		if nic.UserData != "" {
+			post.Config[KeyUserData] = nic.UserData
+		}
 	}
 	return c.api.CreateInstance(ctx, c.project, post)
 }

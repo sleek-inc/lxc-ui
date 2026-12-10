@@ -2,7 +2,7 @@
 #
 # lxc-ui installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.5.1/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/sleek-inc/lxc-ui/v0.6.0/install.sh | sudo bash
 #
 # This script is pinned to one release tag and installs exactly that release.
 # It is idempotent: every step looks at the machine first and changes only
@@ -28,7 +28,7 @@
 set -euo pipefail
 umask 022
 
-LXCUI_TAG="v0.5.1"
+LXCUI_TAG="v0.6.0"
 LXCUI_REPO="sleek-inc/lxc-ui"
 # Releases come from GitHub Pages, which does hybrid ML-KEM key exchange
 # (github.com does not). docs/release-interface.md describes the site.

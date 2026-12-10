@@ -141,10 +141,29 @@ func TestBroadcastIsRefused(t *testing.T) {
 func TestNetworkConfig(t *testing.T) {
 	g := grantFor(t, "192.168.1.224/28")
 	got := g.NetworkConfig(netip.MustParseAddr("192.168.1.225"))
-	for _, want := range []string{"version: 2", "eth0:", "dhcp4: false", "addresses: [192.168.1.225/24]", "via: 192.168.1.1",
+	for _, want := range []string{"version: 2", "eth0:", "dhcp4: false", "addresses: [192.168.1.225/24]", "to: 0.0.0.0/0", "via: 192.168.1.1",
 		"addresses: [1.1.1.1, 192.168.1.1]"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("network config lacks %q:\n%s", want, got)
+		}
+	}
+	// Debian 13's cloud-init, among others, refuses "default" as an address.
+	if strings.Contains(got, "default") {
+		t.Errorf("network config names the default route as \"default\":\n%s", got)
+	}
+}
+
+func TestUserDataOnlyForAlpine(t *testing.T) {
+	g := grantFor(t, "192.168.1.224/28")
+	got := g.UserData("alpine/3.25")
+	for _, want := range []string{"#cloud-config\n", "manage_resolv_conf: true", "nameservers: [1.1.1.1, 192.168.1.1]"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("user data lacks %q:\n%s", want, got)
+		}
+	}
+	for _, image := range []string{"debian/13", "ubuntu/24.04", "fedora/45", "archlinux", "rockylinux/10", "almalinux/10", "opensuse/16.1"} {
+		if got := g.UserData(image); got != "" {
+			t.Errorf("%s got user data:\n%s", image, got)
 		}
 	}
 }
