@@ -35,10 +35,13 @@ jobs:
         run: go test -count=1 ./...
 
       - name: Shellcheck
-        run: shellcheck install.sh scripts/*.sh tests/install_test.sh tests/live/*.sh
+        run: shellcheck install.sh scripts/*.sh tests/install_test.sh tests/plugin_test.sh tests/live/*.sh plugins/lxc-ui-os/bin/lxcos plugins/lxc-ui-os/hooks/guard-secrets
 
       - name: Installer tests
         run: bash tests/install_test.sh
+
+      - name: LXC UI OS plugin tests
+        run: bash tests/plugin_test.sh
 
       # The release is built twice; the two manifests must be identical.
       - name: Release build is reproducible

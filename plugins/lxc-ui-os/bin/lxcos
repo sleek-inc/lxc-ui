@@ -1,0 +1,982 @@
+#!/usr/bin/env bash
+# lxcos: prepare an LXC UI OS install stick and manage the installed machine
+# from your own computer. Linux, macOS (bash 3.2 is enough) and Windows (Git
+# Bash, which Claude Code on Windows uses).
+#
+# The agent runs most commands. Two never run through it, because they ask
+# for secrets: `lxcos secrets` (Cloudflare token, Tailscale key, disk
+# passphrase, written straight to the stick) and `lxcos unlock` (your SSH
+# key's passphrase). You run those in your own terminal.
+#
+#   lxcos help          every command
+#
+# Everything it keeps is under ~/.lxcui-os (LXCUI_OS_HOME): the ISO, the
+# answers checker, a draft answers file per machine without secrets, and an
+# ssh_config and known_hosts for your machines.
+set -euo pipefail
+
+main() {
+	SITE="https://sleek-inc.github.io/lxc-ui-distro"
+	GET_SH="${SITE}/get.sh"
+	HOME_DIR="${LXCUI_OS_HOME:-${HOME}/.lxcui-os}"
+	KEY="${LXCUI_OS_KEY:-${HOME}/.ssh/id_mldsa44_ed25519}"
+	SELF="$(self_path)"
+
+	local cmd="${1:-help}"
+	[[ $# -eq 0 ]] || shift
+	case "${cmd}" in
+	doctor) cmd_doctor "$@" ;;
+	key) cmd_key "$@" ;;
+	unlock) cmd_unlock "$@" ;;
+	iso) cmd_iso "$@" ;;
+	checker) cmd_checker "$@" ;;
+	check) cmd_check "$@" ;;
+	disks) cmd_disks "$@" ;;
+	flash) cmd_flash "$@" ;;
+	cidata) cmd_cidata "$@" ;;
+	stick) cmd_stick "$@" ;;
+	secrets) cmd_secrets "$@" ;;
+	pin) cmd_pin "$@" ;;
+	add) cmd_add "$@" ;;
+	machines) cmd_machines "$@" ;;
+	run) cmd_run "$@" ;;
+	shell) cmd_shell "$@" ;;
+	draft) cmd_draft "$@" ;;
+	help | -h | --help) usage ;;
+	*) die "unknown command ${cmd}; see: lxcos help" ;;
+	esac
+}
+
+usage() {
+	cat <<'EOF'
+lxcos: prepare an LXC UI OS stick and manage the installed machine.
+
+Your computer
+  doctor                 check OpenSSH (10.6+), OpenSSL (3.5+), curl, your key
+  key [--no-passphrase]  make your ssh-mldsa44-ed25519 key (prints the command
+                         to run in your terminal, so you can set a passphrase)
+  unlock                 YOU RUN THIS: load your key's passphrase into an agent
+
+The stick
+  iso                    download the latest ISO and verify it to the root key
+  disks                  list USB and other external disks
+  flash ISO DISK --erase DISK
+                         write the ISO to DISK (asks for admin rights), then
+                         read it back and compare
+  cidata                 print where the stick's CIDATA partition is mounted
+  draft NAME             print the path of NAME's draft answers (no secrets)
+  check FILE [--cloudflare]
+                         the installer's own answer checks (lxcui-check)
+  stick NAME             copy NAME's draft answers to the stick's CIDATA
+  secrets                YOU RUN THIS: type the secrets, hidden; they go
+                         straight into user-data on the stick, then it checks
+
+The machine, over SSH (plain OpenSSH, post-quantum only)
+  pin NAME               after the install: pin the host keys the installer
+                         left on the stick
+  add NAME HOST USER     add or change a machine (HOST: its Tailscale name)
+  machines               list your machines
+  run NAME COMMAND...    run one admin command on NAME with sudo: lxc-uictl,
+                         lxcui-update or lxcui-pqc, nothing else
+  shell NAME             print the command that opens a shell on NAME
+EOF
+}
+
+die() {
+	echo "lxcos: $*" >&2
+	exit 1
+}
+
+say() { printf '%s\n' "$*"; }
+
+# line STATUS NAME DETAIL, aligned like the installer's reports.
+line() { printf '%4s  %-10s %s\n' "$1" "$2" "$3"; }
+
+self_path() {
+	local src="${BASH_SOURCE[0]}" dir
+	dir="$(cd "$(dirname "${src}")" && pwd)"
+	printf '%s/%s\n' "${dir}" "$(basename "${src}")"
+}
+
+os_name() {
+	case "$(uname -s)" in
+	Linux) echo linux ;;
+	Darwin) echo darwin ;;
+	MINGW* | MSYS* | CYGWIN*) echo windows ;;
+	*) echo unknown ;;
+	esac
+}
+
+os_arch() {
+	case "$(os_name)" in
+	darwin)
+		# uname -m says x86_64 under Rosetta; the hardware is what counts.
+		if [[ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" == 1 ]]; then echo arm64; else echo amd64; fi
+		;;
+	windows)
+		case "${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}}" in
+		ARM64) echo arm64 ;;
+		*) echo amd64 ;;
+		esac
+		;;
+	*)
+		case "$(uname -m)" in
+		aarch64 | arm64) echo arm64 ;;
+		*) echo amd64 ;;
+		esac
+		;;
+	esac
+}
+
+# How to run this script from the user's own terminal, as one line.
+self_command() {
+	if [[ "$(os_name)" == windows ]]; then
+		local bash_exe
+		bash_exe="$(cygpath -w "$(command -v bash)" 2>/dev/null || printf '%s' 'C:\Program Files\Git\bin\bash.exe')"
+		bash_exe="${bash_exe/\\usr\\bin\\bash.exe/\\bin\\bash.exe}"
+		printf '& "%s" "%s"' "${bash_exe}" "$(cygpath -m "${SELF}")"
+	else
+		printf 'bash "%s"' "${SELF}"
+	fi
+}
+
+# ---------------------------------------------------------------- tools
+
+# find_ssh_tool NAME: the first ssh or ssh-keygen that knows
+# ssh-mldsa44-ed25519 (OpenSSH 10.6 or newer). macOS ships 9.9 in /usr/bin
+# and Windows an older one in System32, so Homebrew's and Git's come first.
+find_ssh_tool() {
+	local name="$1" c
+	for c in "${LXCUI_OS_SSH_DIR:+${LXCUI_OS_SSH_DIR}/${name}}" \
+		"/opt/homebrew/bin/${name}" "/usr/local/bin/${name}" "/home/linuxbrew/.linuxbrew/bin/${name}" \
+		"/usr/bin/${name}" "$(command -v "${name}" 2>/dev/null || true)"; do
+		[[ -n "${c}" && -x "${c}" ]] || continue
+		if [[ "${name}" == ssh ]]; then
+			"${c}" -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519 || continue
+		else
+			# ssh-keygen has no -Q; its ssh sits beside it.
+			if ! { [[ -x "$(dirname "${c}")/ssh" ]] && "$(dirname "${c}")/ssh" -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519; }; then continue; fi
+		fi
+		echo "${c}"
+		return 0
+	done
+	return 1
+}
+
+ssh_version() { "$1" -V 2>&1 | head -n 1; }
+
+find_openssl() {
+	local c
+	for c in "${OPENSSL:-}" "$(brew --prefix openssl@4 2>/dev/null || true)/bin/openssl" "$(brew --prefix openssl@3 2>/dev/null || true)/bin/openssl" \
+		/opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl /mingw64/bin/openssl /usr/bin/openssl "$(command -v openssl 2>/dev/null || true)"; do
+		[[ -n "${c}" && -x "${c}" ]] || continue
+		if "${c}" list -signature-algorithms 2>/dev/null | grep -q ML-DSA-87 &&
+			"${c}" list -signature-algorithms 2>/dev/null | grep -q SLH-DSA-SHA2-256s; then
+			echo "${c}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+sha256_file() {
+	local ossl
+	ossl="$(find_openssl)" || die "no OpenSSL 3.5 or newer found; run: lxcos doctor"
+	"${ossl}" dgst -sha256 -r "$1" | cut -c1-64
+}
+
+install_hint() {
+	case "$(os_name)" in
+	darwin) echo "brew install openssh openssl@3 (Homebrew's OpenSSH is 10.6 or newer; macOS's own is 9.9)" ;;
+	windows) echo "install or update Git for Windows (2.56.0 or newer ships OpenSSH 10.6 and OpenSSL 3.5): winget install --id Git.Git -e" ;;
+	*) echo "your distribution's OpenSSH 10.6+ and OpenSSL 3.5+ if it ships them (Arch does), or Homebrew on Linux: brew install openssh openssl@3" ;;
+	esac
+}
+
+key_is_encrypted() {
+	local kg
+	kg="$(find_ssh_tool ssh-keygen)" || return 2
+	# -y with an empty passphrase works only on a key that has none.
+	! "${kg}" -y -P '' -f "${KEY}" >/dev/null 2>&1
+}
+
+agent_sock() { printf '%s/agent.sock\n' "${HOME_DIR}"; }
+
+agent_has_key() {
+	local add sock
+	sock="$(agent_sock)"
+	[[ -S "${sock}" ]] || return 1
+	add="$(dirname "$(find_ssh_tool ssh)")/ssh-add"
+	[[ -x "${add}" && -f "${KEY}.pub" ]] || return 1
+	SSH_AUTH_SOCK="${sock}" "${add}" -L 2>/dev/null | grep -qF "$(awk '{print $2}' "${KEY}.pub")"
+}
+
+cmd_doctor() {
+	local fails=0 ssh kg ossl
+	line ok system "$(os_name) $(os_arch), bash ${BASH_VERSION}"
+	if command -v curl >/dev/null 2>&1; then line ok curl "$(curl --version | head -n 1 | cut -d' ' -f1-2)"; else
+		line FAIL curl "not found"
+		fails=$((fails + 1))
+	fi
+	if ossl="$(find_openssl)"; then line ok openssl "$("${ossl}" version | cut -d' ' -f1-2) at ${ossl} (ML-DSA and SLH-DSA, to verify releases)"; else
+		line FAIL openssl "no OpenSSL 3.5 or newer; $(install_hint)"
+		fails=$((fails + 1))
+	fi
+	if ssh="$(find_ssh_tool ssh)"; then line ok ssh "$(ssh_version "${ssh}") at ${ssh}"; else
+		line FAIL ssh "no OpenSSH that knows ssh-mldsa44-ed25519 (10.6 or newer); $(install_hint)"
+		fails=$((fails + 1))
+	fi
+	if kg="$(find_ssh_tool ssh-keygen)"; then line ok ssh-keygen "${kg}"; else
+		line FAIL ssh-keygen "none from OpenSSH 10.6 or newer"
+		fails=$((fails + 1))
+	fi
+	if [[ -f "${KEY}" && -f "${KEY}.pub" ]]; then
+		if [[ "$(awk '{print $1}' "${KEY}.pub")" != ssh-mldsa44-ed25519 ]]; then
+			line FAIL key "${KEY}.pub is not an ssh-mldsa44-ed25519 key"
+			fails=$((fails + 1))
+		elif [[ -z "${kg:-}" ]]; then
+			line ok key "${KEY}"
+		elif key_is_encrypted; then
+			if agent_has_key; then line ok key "${KEY}, passphrase set, loaded in the lxcos agent"; else
+				line note key "${KEY}, passphrase set; before SSH, run in your terminal: $(self_command) unlock"
+			fi
+		else
+			line ok key "${KEY}, no passphrase"
+		fi
+	else
+		line FAIL key "no ${KEY}; run: lxcos key"
+		fails=$((fails + 1))
+	fi
+	if [[ "$(os_name)" == unknown ]]; then
+		line FAIL system "not Linux, macOS or Windows (Git Bash)"
+		fails=$((fails + 1))
+	fi
+	if ((fails > 0)); then
+		say "STOP  ${fails} problem$( ((fails == 1)) || echo s)"
+		return 1
+	fi
+	say "PASS  this computer can prepare a stick and manage machines"
+}
+
+cmd_key() {
+	local kg nopass=0
+	[[ "${1:-}" != --no-passphrase ]] || nopass=1
+	if [[ -f "${KEY}.pub" ]]; then
+		say "${KEY}.pub exists:"
+		cat "${KEY}.pub"
+		return 0
+	fi
+	kg="$(find_ssh_tool ssh-keygen)" || die "no ssh-keygen from OpenSSH 10.6 or newer; $(install_hint)"
+	mkdir -p "$(dirname "${KEY}")"
+	chmod 700 "$(dirname "${KEY}")" 2>/dev/null || true
+	if ((nopass)); then
+		"${kg}" -q -t mldsa44-ed25519 -N '' -C "lxcui-os $(id -un 2>/dev/null || echo admin)@$(hostname 2>/dev/null || echo computer)" -f "${KEY}"
+		say "made ${KEY} without a passphrase:"
+		cat "${KEY}.pub"
+		return 0
+	fi
+	say "To make the key with a passphrase, run this in your own terminal (ssh-keygen asks for it):"
+	say ""
+	if [[ "$(os_name)" == windows ]]; then
+		say "  & \"$(cygpath -w "${kg}")\" -t mldsa44-ed25519 -f \"$(cygpath -w "${KEY}")\""
+	else
+		say "  \"${kg}\" -t mldsa44-ed25519 -f \"${KEY}\""
+	fi
+	say ""
+	say "Then run: lxcos key   (to print the public key)"
+	return 3
+}
+
+# unlock is run by the user in their own terminal: it starts an ssh-agent
+# on a fixed socket (the agent that came with OpenSSH 10.6, not the
+# system's: macOS's own agent cannot hold an ML-DSA key) and loads the key,
+# so later commands run by the agent can sign without asking.
+cmd_unlock() {
+	local ssh dir sock
+	ssh="$(find_ssh_tool ssh)" || die "no OpenSSH 10.6 or newer; $(install_hint)"
+	dir="$(dirname "${ssh}")"
+	sock="$(agent_sock)"
+	mkdir -p "${HOME_DIR}"
+	chmod 700 "${HOME_DIR}" 2>/dev/null || true
+	if ! SSH_AUTH_SOCK="${sock}" "${dir}/ssh-add" -l >/dev/null 2>&1; then
+		# 1 means an agent with no keys; anything else means no agent.
+		local rc=0
+		SSH_AUTH_SOCK="${sock}" "${dir}/ssh-add" -l >/dev/null 2>&1 || rc=$?
+		if ((rc != 1)); then
+			rm -f "${sock}"
+			"${dir}/ssh-agent" -a "${sock}" >/dev/null
+		fi
+	fi
+	SSH_AUTH_SOCK="${sock}" "${dir}/ssh-add" "${KEY}"
+	say "Loaded. lxcos uses this agent until you log out or run: SSH_AUTH_SOCK=\"${sock}\" \"${dir}/ssh-add\" -D"
+}
+
+# ---------------------------------------------------------------- release files
+
+get_sh() {
+	# Fetched to a file first, so a download cut off in transit runs
+	# nothing; get.sh also wraps itself in main() for the same reason.
+	local tmp
+	tmp="$(mktemp)"
+	curl -fsS --proto =https --tlsv1.3 -o "${tmp}" "${GET_SH}" || {
+		rm -f "${tmp}"
+		die "could not download ${GET_SH}"
+	}
+	bash "${tmp}" "$@"
+	local rc=$?
+	rm -f "${tmp}"
+	return "${rc}"
+}
+
+latest_tag() {
+	curl -fsS --proto =https --tlsv1.3 "${SITE}/releases/latest" | tr -d '[:space:]'
+}
+
+cmd_iso() {
+	local dir="${HOME_DIR}/iso" tag
+	mkdir -p "${dir}"
+	tag="$(latest_tag)" || die "could not read the latest release"
+	[[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the latest release is named ${tag}"
+	(cd "${dir}" && get_sh) >&2 || die "the ISO did not verify; do not use it"
+	# Keep only the latest ISO.
+	find "${dir}" -maxdepth 1 -name 'lxcui-v*-x86_64.iso' ! -name "lxcui-${tag}-x86_64.iso" -exec rm -f {} + 2>/dev/null || true
+	echo "${dir}/lxcui-${tag}-x86_64.iso"
+}
+
+checker_name() {
+	local n
+	n="lxcui-check_$(os_name)_$(os_arch)"
+	[[ "$(os_name)" != windows ]] || n="${n}.exe"
+	echo "${n}"
+}
+
+# cmd_checker prints the path of lxcui-check for this computer, fetching
+# and verifying the latest release's when it is missing or older.
+cmd_checker() {
+	local dir="${HOME_DIR}/bin" name tag
+	name="$(checker_name)"
+	mkdir -p "${dir}"
+	tag="$(latest_tag 2>/dev/null || true)"
+	if [[ -x "${dir}/${name}" && (-z "${tag}" || "$("${dir}/${name}" -version 2>/dev/null)" == "${tag}") ]]; then
+		echo "${dir}/${name}"
+		return 0
+	fi
+	(cd "${dir}" && get_sh --file "${name}") >&2 || die "could not fetch and verify ${name}; it is published from LXC UI OS v0.1.9 on"
+	echo "${dir}/${name}"
+}
+
+cmd_check() {
+	local file="${1:-}" chk kg args=()
+	[[ -n "${file}" ]] || die "usage: lxcos check FILE [--cloudflare]"
+	[[ -f "${file}" ]] || die "no file ${file}"
+	shift
+	[[ "${1:-}" != --cloudflare ]] || args+=(-cloudflare)
+	chk="$(cmd_checker)"
+	kg="$(find_ssh_tool ssh-keygen)" || die "no ssh-keygen from OpenSSH 10.6 or newer; $(install_hint)"
+	if [[ "$(os_name)" == windows ]]; then
+		file="$(cygpath -w "${file}")"
+		kg="$(cygpath -w "${kg}")"
+	fi
+	"${chk}" -ssh-keygen "${kg}" ${args[@]+"${args[@]}"} "${file}"
+}
+
+# ---------------------------------------------------------------- disks
+
+# psq TEXT: TEXT as a PowerShell single-quoted string.
+psq() { printf "'%s'" "${1//\'/\'\'}"; }
+
+pwsh_run() { powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$1" | tr -d '\r'; }
+
+# cmd_disks lists external disks, one per line:
+#   DISK  SIZE_BYTES  BUS  MODEL  (SERIAL)
+# DISK is what flash takes: /dev/sdb, /dev/disk4 or the Windows disk number.
+# Internal, boot and system disks are never listed.
+cmd_disks() {
+	# Tests stand in a list of their own, never silently.
+	if [[ -n "${LXCUI_OS_TEST_DISKS:-}" ]]; then
+		echo "lxcos: TEST DISK LIST in use, not this computer's disks" >&2
+		cat "${LXCUI_OS_TEST_DISKS}"
+		return 0
+	fi
+	case "$(os_name)" in
+	linux)
+		local root_dev
+		root_dev="$(findmnt -no SOURCE / 2>/dev/null | sed 's#\[.*##' || true)"
+		root_dev="$(lsblk -no PKNAME "${root_dev}" 2>/dev/null | head -n 1 || true)"
+		# -r escapes spaces inside values (\x20), so one space separates
+		# columns, and an empty column stays a column.
+		lsblk -dbrno NAME,SIZE,RM,TYPE,TRAN,SERIAL,MODEL 2>/dev/null | awk -F '[ ]' -v root="${root_dev}" '
+			$4 == "disk" && $1 != root && ($5 == "usb" || $3 == "1") {
+				m = $7; for (i = 8; i <= NF; i++) m = m " " $i
+				gsub(/\\x20/, " ", m); s = $6; gsub(/\\x20/, " ", s)
+				printf "/dev/%s\t%s\t%s\t%s\t%s\n", $1, $2, ($5 == "" ? "removable" : $5), (m == "" ? "unknown" : m), (s == "" ? "-" : s)
+			}' | while IFS=$'\t' read -r dev size bus model serial; do
+			# Never a disk holding this system's own mounts.
+			if lsblk -nro MOUNTPOINT "${dev}" 2>/dev/null | grep -qxE '/|/boot|/boot/efi|/efi|/home|/usr|/var|\[SWAP\]'; then continue; fi
+			printf '%s\t%s\t%s\t%s\t%s\n' "${dev}" "${size}" "${bus}" "${model}" "${serial}"
+		done
+		;;
+	darwin)
+		local d info
+		for d in $(diskutil list external physical 2>/dev/null | awk '/^\/dev\/disk/ {print $1}'); do
+			info="$(diskutil info "${d}")"
+			printf '%s\t%s\t%s\t%s\t%s\n' "${d}" \
+				"$(printf '%s\n' "${info}" | sed -n 's/.*Disk Size:.*(\([0-9]*\) Bytes).*/\1/p' | head -n 1)" \
+				"$(printf '%s\n' "${info}" | sed -n 's/^ *Protocol: *//p' | head -n 1)" \
+				"$(printf '%s\n' "${info}" | sed -n 's/^ *Device \/ Media Name: *//p' | head -n 1)" \
+				"-"
+		done
+		;;
+	windows)
+		pwsh_run "Get-Disk | Where-Object { -not \$_.IsBoot -and -not \$_.IsSystem -and @('USB','SD','MMC') -contains [string]\$_.BusType } | ForEach-Object { '{0}\`t{1}\`t{2}\`t{3}\`t{4}' -f \$_.Number, \$_.Size, \$_.BusType, \$_.FriendlyName, (\$(if (\$_.SerialNumber) { \$_.SerialNumber.Trim() } else { '-' })) }"
+		;;
+	*) die "unsupported system" ;;
+	esac
+}
+
+# disk_line DISK: the cmd_disks line for DISK, or nothing.
+disk_line() { cmd_disks | awk -F'\t' -v d="$1" '$1 == d'; }
+
+human() { awk -v b="$1" 'BEGIN { split("B KB MB GB TB", u, " "); i = 1; while (b >= 1000 && i < 5) { b /= 1000; i++ } printf (i == 1 ? "%d %s" : "%.1f %s"), b, u[i] }'; }
+
+cmd_flash() {
+	local iso="${1:-}" disk="${2:-}" erase="" l size isosize want got
+	[[ "${3:-}" == --erase ]] && erase="${4:-}"
+	[[ -n "${iso}" && -n "${disk}" ]] || die "usage: lxcos flash ISO DISK --erase DISK"
+	[[ -f "${iso}" ]] || die "no ISO at ${iso}; run: lxcos iso"
+	[[ "$(basename "${iso}")" =~ ^lxcui-v[0-9]+\.[0-9]+\.[0-9]+-x86_64\.iso$ ]] || die "${iso} is not named like a release ISO"
+	[[ "${erase}" == "${disk}" ]] || die "flashing erases ${disk}; repeat its name after --erase to confirm"
+	l="$(disk_line "${disk}")"
+	[[ -n "${l}" ]] || die "${disk} is not an external disk (see: lxcos disks); internal, boot and system disks are refused"
+	size="$(printf '%s\n' "${l}" | cut -f2)"
+	isosize="$(wc -c <"${iso}" | tr -d ' ')"
+	((size >= isosize)) || die "${disk} holds $(human "${size}"), the ISO needs $(human "${isosize}")"
+	say "erase     ${disk}: $(printf '%s\n' "${l}" | cut -f4) ($(printf '%s\n' "${l}" | cut -f3), $(human "${size}"))"
+	say "write     $(basename "${iso}") ($(human "${isosize}"))"
+	want="$(sha256_file "${iso}")"
+
+	local rc=0
+	case "$(os_name)" in
+	linux) got="$(flash_linux "${iso}" "${disk}" "${isosize}")" || rc=$? ;;
+	darwin) got="$(flash_darwin "${iso}" "${disk}" "${isosize}")" || rc=$? ;;
+	windows) got="$(flash_windows "${iso}" "${disk}" "$(printf '%s\n' "${l}" | cut -f5)")" || rc=$? ;;
+	esac
+	# 3: the user runs the write themselves, as printed.
+	((rc != 3)) || exit 3
+	((rc == 0)) || exit "${rc}"
+	[[ -n "${got}" ]] || die "the write did not finish"
+	if [[ "${got}" != "${want}" ]]; then
+		die "read back ${got}, want ${want}: the stick does not hold the ISO; try another stick or port"
+	fi
+	say "verified  the stick reads back the same SHA-256 as the ISO (${want})"
+	say "OK: ${disk} holds $(basename "${iso}"). Its CIDATA partition is where the answers go: lxcos cidata"
+}
+
+# The privileged part, the same on Linux and macOS: write, sync, read back
+# exactly the ISO's length and print its SHA-256. Run as root.
+# Arguments: ISO DEVICE-TO-WRITE DEVICE-TO-READ SIZE OPENSSL
+flash_script() {
+	cat <<'EOF'
+set -eu
+iso="$1" wdev="$2" rdev="$3" size="$4" ossl="$5"
+if [ "$(uname -s)" = Darwin ]; then
+	dd if="$iso" of="$wdev" bs=4m 2>/dev/null
+else
+	dd if="$iso" of="$wdev" bs=4M conv=fsync oflag=direct status=none
+fi
+sync
+# Whole MiB blocks from the device (a raw device reads only whole sectors),
+# cut to the ISO's length.
+blocks=$(( (size + 1048575) / 1048576 ))
+if [ "$(uname -s)" = Darwin ]; then
+	dd if="$rdev" bs=1m count="$blocks" 2>/dev/null | head -c "$size" | "$ossl" dgst -sha256 -r | cut -c1-64
+else
+	dd if="$rdev" bs=1M count="$blocks" iflag=direct status=none | head -c "$size" | "$ossl" dgst -sha256 -r | cut -c1-64
+fi
+EOF
+}
+
+flash_linux() {
+	local iso="$1" disk="$2" size="$3" ossl p tmp runner=()
+	ossl="$(find_openssl)" || die "no OpenSSL 3.5 or newer"
+	for p in $(lsblk -lnpo NAME,MOUNTPOINT "${disk}" | awk 'NF == 2 {print $1}'); do
+		udisksctl unmount -b "${p}" >/dev/null 2>&1 || umount "${p}" 2>/dev/null || die "could not unmount ${p}; close what uses it"
+	done
+	tmp="$(mktemp)"
+	flash_script >"${tmp}"
+	if [[ "$(id -u)" == 0 ]]; then
+		runner=()
+	elif sudo -n true 2>/dev/null; then
+		runner=(sudo -n)
+	elif command -v pkexec >/dev/null 2>&1 && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+		echo "admin     your system asks for your password to write the disk" >&2
+		runner=(pkexec)
+	else
+		rm -f "${tmp}"
+		echo "Writing a disk needs root, and no password prompt can reach you from here. Run this in your own terminal:" >&2
+		echo "  sudo $(self_command) flash \"${iso}\" ${disk} --erase ${disk}" >&2
+		return 3
+	fi
+	echo "writing   this takes a few minutes" >&2
+	${runner[@]+"${runner[@]}"} sh "${tmp}" "${iso}" "${disk}" "${disk}" "${size}" "${ossl}"
+	rm -f "${tmp}"
+	command -v partprobe >/dev/null 2>&1 && { ${runner[@]+"${runner[@]}"} partprobe "${disk}" 2>/dev/null || true; }
+	command -v udevadm >/dev/null 2>&1 && udevadm settle 2>/dev/null || true
+}
+
+flash_darwin() {
+	local iso="$1" disk="$2" size="$3" ossl tmp raw
+	ossl="$(find_openssl)" || die "no OpenSSL 3.5 or newer"
+	raw="/dev/r${disk#/dev/}"
+	diskutil unmountDisk "${disk}" >/dev/null || die "could not unmount ${disk}; close what uses it"
+	tmp="$(mktemp)"
+	flash_script >"${tmp}"
+	echo "admin     macOS asks for your password to write the disk" >&2
+	echo "writing   this takes a few minutes" >&2
+	# The macOS password dialog: no terminal needed, and cancelling stops here.
+	osascript - "${tmp}" "${iso}" "${raw}" "${size}" "${ossl}" <<'AS' || { rm -f "${tmp}"; die "cancelled, or the write failed"; }
+on run argv
+	-- sh SCRIPT ISO DEVICE DEVICE SIZE OPENSSL: the raw disk is written and read back
+	set q to {}
+	repeat with i in {1, 2, 3, 3, 4, 5}
+		set end of q to quoted form of (item i of argv)
+	end repeat
+	set AppleScript's text item delimiters to " "
+	return do shell script ("/bin/sh " & (q as text)) with administrator privileges
+end run
+AS
+	rm -f "${tmp}"
+	diskutil mountDisk "${disk}" >/dev/null 2>&1 || true
+}
+
+flash_windows() {
+	local iso="$1" disk="$2" serial="$3" ps1 log rc
+	ps1="$(mktemp -u).ps1"
+	log="$(mktemp -u).log"
+	flash_ps1 >"${ps1}"
+	echo "admin     Windows asks to let PowerShell make changes (UAC)" >&2
+	echo "writing   this takes a few minutes" >&2
+	rc=0
+	# Start-Process joins its arguments with spaces, so paths go in double quotes.
+	local args
+	args="'-NoProfile','-ExecutionPolicy','Bypass','-File',$(psq "\"$(cygpath -w "${ps1}")\""),'-Iso',$(psq "\"$(cygpath -w "${iso}")\""),'-Disk',$(psq "${disk}"),'-Serial',$(psq "\"${serial}\""),'-Log',$(psq "\"$(cygpath -w "${log}")\"")"
+	pwsh_run "\$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList @(${args}); exit \$p.ExitCode" >&2 || rc=$?
+	rm -f "${ps1}"
+	if [[ -f "${log}" ]]; then
+		grep -v '^SHA256 ' "${log}" | tr -d '\r' | sed 's/^/          /' >&2 || true
+		sed -n 's/^SHA256 \([0-9a-f]\{64\}\).*/\1/p' "${log}" | tr -d '\r'
+		rm -f "${log}"
+	fi
+	((rc == 0)) || die "the write failed or was cancelled (exit ${rc})"
+}
+
+# The elevated Windows part. Writing the first MiB last keeps Windows from
+# mounting the new partitions while the rest is still being written.
+flash_ps1() {
+	cat <<'EOF'
+param([string]$Iso, [int]$Disk, [string]$Serial, [string]$Log)
+$ErrorActionPreference = 'Stop'
+function Say($m) { Add-Content -Path $Log -Value $m }
+try {
+	$d = Get-Disk -Number $Disk
+	if ($d.IsBoot -or $d.IsSystem) { throw "disk $Disk is a boot or system disk" }
+	if (@('USB','SD','MMC') -notcontains [string]$d.BusType) { throw "disk $Disk is on $($d.BusType), not USB or SD" }
+	$sn = if ($d.SerialNumber) { $d.SerialNumber.Trim() } else { '-' }
+	if ($Serial -and $Serial -ne '-' -and $Serial -ne $sn) { throw "disk $Disk is not the disk that was confirmed (serial $sn)" }
+	$len = (Get-Item -LiteralPath $Iso).Length
+	if ($d.Size -lt $len) { throw "disk $Disk is smaller than the ISO" }
+	if ($d.PartitionStyle -ne 'RAW') { Clear-Disk -Number $Disk -RemoveData -RemoveOEM -Confirm:$false }
+	Set-Disk -Number $Disk -IsReadOnly $false -ErrorAction SilentlyContinue
+	$head = 1MB
+	$buf = New-Object byte[] (4MB)
+	$src = [IO.File]::OpenRead($Iso)
+	$dst = New-Object IO.FileStream("\\.\PhysicalDrive$Disk", [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite, 1, [IO.FileOptions]::WriteThrough)
+	try {
+		$src.Position = $head; $dst.Position = $head
+		while (($n = $src.Read($buf, 0, $buf.Length)) -gt 0) {
+			if ($n % 512) { [Array]::Clear($buf, $n, 512 - ($n % 512)); $n += 512 - ($n % 512) }
+			$dst.Write($buf, 0, $n)
+		}
+		$src.Position = 0; $dst.Position = 0
+		$n = $src.Read($buf, 0, $head)
+		$dst.Write($buf, 0, $n)
+		$dst.Flush()
+		# Read back exactly the ISO's length and hash it.
+		$dst.Position = 0
+		$sha = [Security.Cryptography.SHA256]::Create()
+		$left = $len
+		while ($left -gt 0) {
+			$n = $dst.Read($buf, 0, $buf.Length)
+			if ($n -le 0) { throw 'short read' }
+			$use = [Math]::Min([long]$n, $left)
+			[void]$sha.TransformBlock($buf, 0, [int]$use, $null, 0)
+			$left -= $use
+		}
+		[void]$sha.TransformFinalBlock($buf, 0, 0)
+		Say ('SHA256 ' + (($sha.Hash | ForEach-Object { $_.ToString('x2') }) -join ''))
+	} finally { $src.Close(); $dst.Close() }
+	Update-Disk -Number $Disk
+	Say 'written'
+	exit 0
+} catch {
+	Say ("FAILED: " + $_.Exception.Message)
+	exit 1
+}
+EOF
+}
+
+# ---------------------------------------------------------------- CIDATA
+
+# cmd_cidata prints the mounted CIDATA directory, mounting it on Linux when
+# it is not. More than one CIDATA is refused: which stick is meant?
+cmd_cidata() {
+	local found=()
+	if [[ -n "${LXCUI_OS_TEST_CIDATA:-}" ]]; then
+		echo "lxcos: TEST CIDATA in use, not a stick" >&2
+		found+=("${LXCUI_OS_TEST_CIDATA}")
+	else
+		case "$(os_name)" in
+	darwin)
+		local v
+		for v in /Volumes/CIDATA /Volumes/CIDATA\ [0-9]*; do
+			[[ -d "${v}" ]] && found+=("${v}")
+		done
+		;;
+	linux)
+		local dev m
+		for dev in $(blkid -t LABEL=CIDATA -o device 2>/dev/null || lsblk -lnpo NAME,LABEL | awk '$2 == "CIDATA" {print $1}'); do
+			m="$(lsblk -no MOUNTPOINT "${dev}" 2>/dev/null | head -n 1)"
+			if [[ -z "${m}" ]]; then
+				udisksctl mount -b "${dev}" >/dev/null 2>&1 || true
+				m="$(lsblk -no MOUNTPOINT "${dev}" 2>/dev/null | head -n 1)"
+			fi
+			[[ -n "${m}" ]] || die "CIDATA on ${dev} is not mounted and could not be; mount it, then run this again"
+			found+=("${m}")
+		done
+		;;
+	windows)
+		local letter
+		for letter in $(pwsh_run "Get-Volume -FileSystemLabel CIDATA -ErrorAction SilentlyContinue | Where-Object DriveLetter | ForEach-Object { [string]\$_.DriveLetter }"); do
+			found+=("$(cygpath -u "${letter}:\\")")
+		done
+		;;
+		esac
+	fi
+	((${#found[@]} > 0)) || die "no CIDATA partition is mounted; put the flashed stick in (on Windows give it a moment, then run this again)"
+	((${#found[@]} == 1)) || die "more than one CIDATA is mounted (${found[*]}); keep only the stick you mean"
+	[[ -f "${found[0]%/}/README.txt" || -f "${found[0]%/}/user-data.example" || -f "${found[0]%/}/user-data" ]] ||
+		die "${found[0]} is labelled CIDATA but holds no LXC UI OS files"
+	echo "${found[0]%/}"
+}
+
+cmd_draft() {
+	local name="${1:-}"
+	valid_name "${name}"
+	mkdir -p "${HOME_DIR}/machines/${name}"
+	echo "${HOME_DIR}/machines/${name}/user-data"
+}
+
+valid_name() {
+	[[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "machine name ${1:-(none)}: one lowercase label, like lab01"
+}
+
+# Every secret in a draft must still be "prompt": the drafts live on this
+# computer, where nothing wipes them.
+draft_has_secret() {
+	awk '
+		/^[ \t]*(cloudflare_token|auth_key|luks_passphrase|tpm_pin):/ {
+			v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v); gsub(/["\047]/, "", v)
+			if (v != "prompt" && v != "") found = 1
+		}
+		END { exit found ? 0 : 1 }' "$1"
+}
+
+cmd_stick() {
+	local name="${1:-}" draft dir
+	valid_name "${name}"
+	draft="${HOME_DIR}/machines/${name}/user-data"
+	[[ -f "${draft}" ]] || die "no draft for ${name}; write ${draft} first"
+	draft_has_secret "${draft}" && die "${draft} holds a secret; secrets go on the stick only, through lxcos secrets. Set them to prompt in the draft"
+	dir="$(cmd_cidata)"
+	if [[ -f "${dir}/user-data" ]] && ! cmp -s "${dir}/user-data" "${draft}"; then
+		if draft_has_secret "${dir}/user-data"; then
+			die "the stick's user-data already holds secrets; to start over, delete ${dir}/user-data yourself"
+		fi
+	fi
+	cp "${draft}" "${dir}/user-data"
+	sync
+	say "copied   ${draft} -> ${dir}/user-data"
+	say "next     run this in your own terminal, to type the secrets onto the stick:"
+	say "         $(self_command) secrets"
+}
+
+# ---------------------------------------------------------------- secrets
+
+# ask_secret PROMPT VAR: read a line from the terminal (fd 3) without echo.
+ask_secret() {
+	local v
+	printf '%s: ' "$1" >&3
+	IFS= read -rs v <&3 || v=""
+	printf '\n' >&3
+	printf -v "$2" '%s' "${v}"
+}
+
+# cmd_secrets is run by the user in a terminal. It never prints a secret,
+# keeps them only in this process, and writes them into user-data on the
+# stick, in place.
+cmd_secrets() {
+	# Only a person at a terminal can answer; an agent's shell has none.
+	if ! { exec 3<>/dev/tty; } 2>/dev/null; then
+		[[ -t 0 && -t 1 ]] || die "run this in your own terminal: it asks for secrets"
+		exec 3<&0
+	fi
+	local dir f tok ts pass pass2 pin tmp keys
+	dir="$(cmd_cidata)"
+	f="${dir}/user-data"
+	[[ -f "${f}" ]] || die "no user-data on the stick; the agent copies it with: lxcos stick NAME"
+	keys="$(awk '
+		/^[ \t]*(cloudflare_token|auth_key|luks_passphrase|tpm_pin):[ \t]*["\047]?prompt["\047]?[ \t]*(#.*)?$/ {
+			k = $0; sub(/^[ \t]*/, "", k); sub(/:.*/, "", k); print k
+		}' "${f}")"
+	[[ -n "${keys}" ]] || {
+		say "No secret in ${f} is set to prompt; nothing to type."
+		return 0
+	}
+	say "Secrets for the stick at ${dir}. Typing is hidden. They go into user-data there"
+	say "and nowhere else; the installer removes them once the system has them."
+	say ""
+	tok="" ts="" pass="" pin=""
+	if grep -qx cloudflare_token <<<"${keys}"; then
+		while :; do
+			ask_secret "Cloudflare API token" tok
+			[[ "${tok}" =~ ^[A-Za-z0-9_-]{30,256}$ ]] && break
+			say "  That does not look like a Cloudflare API token (30 or more letters, digits, - and _). Again."
+		done
+	fi
+	if grep -qx auth_key <<<"${keys}"; then
+		while :; do
+			ask_secret "Tailscale auth key (tagged, not ephemeral)" ts
+			[[ "${ts}" =~ ^tskey-auth-[A-Za-z0-9]+(-[A-Za-z0-9]+)+$ ]] && break
+			say "  That is not a Tailscale auth key (tskey-auth-...). Again."
+		done
+	fi
+	if grep -qx luks_passphrase <<<"${keys}"; then
+		say "Disk passphrase: 12 characters or more. Leave it empty to type it at the"
+		say "machine's console during the install instead (the install then waits there)."
+		while :; do
+			ask_secret "Disk passphrase" pass
+			[[ -z "${pass}" ]] && break
+			if ((${#pass} < 12)); then
+				say "  Shorter than 12 characters. Again."
+				continue
+			fi
+			ask_secret "Same passphrase again" pass2
+			[[ "${pass}" == "${pass2}" ]] && break
+			say "  They differ. Again."
+		done
+		pass2=""
+	fi
+	if grep -qx tpm_pin <<<"${keys}"; then
+		while :; do
+			ask_secret "TPM PIN, 4 characters or more (empty for none)" pin
+			[[ -z "${pin}" || ${#pin} -ge 4 ]] && break
+			say "  Shorter than 4 characters. Again."
+		done
+	fi
+
+	# Written beside the original, on the stick: a copy never lands on
+	# this computer's disk. Values reach awk through the environment, not
+	# its command line, where other users could see them.
+	tmp="${dir}/.user-data.new"
+	LXCUI_TOK="${tok}" LXCUI_TS="${ts}" LXCUI_PASS="${pass}" LXCUI_PIN="${pin}" awk '
+		function q(s) { gsub(/\047/, "\047\047", s); return "\047" s "\047" }
+		{
+			if (match($0, /^[ \t]*(cloudflare_token|auth_key|luks_passphrase|tpm_pin):[ \t]*["\047]?prompt["\047]?[ \t]*(#.*)?$/)) {
+				ind = $0; sub(/[^ \t].*$/, "", ind)
+				k = $0; sub(/^[ \t]*/, "", k); sub(/:.*/, "", k)
+				v = ""
+				if (k == "cloudflare_token") v = ENVIRON["LXCUI_TOK"]
+				if (k == "auth_key") v = ENVIRON["LXCUI_TS"]
+				if (k == "luks_passphrase") v = ENVIRON["LXCUI_PASS"]
+				if (k == "tpm_pin") { v = ENVIRON["LXCUI_PIN"]; if (v == "") next }
+				if (v == "") { print; next }
+				print ind k ": " q(v)
+				next
+			}
+			print
+		}' "${f}" >"${tmp}"
+	tok="" ts="" pass="" pin=""
+	mv -f "${tmp}" "${f}"
+	sync
+	say ""
+	say "Written to ${f}. Checking it with the installer's own checks:"
+	say ""
+	if cmd_check "${f}" --cloudflare; then
+		say ""
+		say "Ready. Eject the stick, boot the machine from it (UEFI; Secure Boot off, or"
+		say "in Setup Mode), and the install runs on its own. Keep the stick: after the"
+		say "install it holds the machine's SSH host keys, for: lxcos pin NAME"
+	else
+		say ""
+		say "Fix what the check reports. To type the secrets again, set them back to prompt"
+		say "(ask the agent to copy the draft again: lxcos stick NAME), then run this again."
+		return 1
+	fi
+}
+
+# ---------------------------------------------------------------- machines
+
+ssh_config() { printf '%s/ssh_config\n' "${HOME_DIR}"; }
+known_hosts() { printf '%s/known_hosts\n' "${HOME_DIR}"; }
+
+# yaml_get FILE INDENT KEY: a scalar at exactly INDENT spaces, such as
+# hostname (2: the machine) or user (4: under admin:). Drafts and the file
+# the installer leaves on CIDATA both indent by two.
+yaml_get() {
+	awk -v k="$3" -v n="$2" '
+		{ line = $0; ind = match(line, /[^ ]/) - 1 }
+		ind == n && substr(line, n + 1, length(k) + 1) == k ":" {
+			v = substr(line, n + length(k) + 2); sub(/^[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v); gsub(/["\047]/, "", v); print v; exit
+		}' "$1"
+}
+
+write_host_entry() { # NAME HOST USER
+	local cfg tmp
+	cfg="$(ssh_config)"
+	mkdir -p "${HOME_DIR}"
+	chmod 700 "${HOME_DIR}" 2>/dev/null || true
+	touch "${cfg}"
+	tmp="${cfg}.new"
+	# Drop the old block for NAME (from its Host line to the next Host).
+	awk -v n="$1" '
+		/^Host / { skip = ($2 == n || $2 == n "-unlock") }
+		!skip' "${cfg}" >"${tmp}"
+	cat >>"${tmp}" <<EOF
+Host $1
+	HostName $2
+	User $3
+	HostKeyAlias lxcui-$1
+	IdentityFile ${KEY}
+	IdentitiesOnly yes
+	UserKnownHostsFile $(known_hosts)
+	StrictHostKeyChecking yes
+	KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512
+	HostKeyAlgorithms ssh-mldsa44-ed25519
+	PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519
+	Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com
+
+EOF
+	mv -f "${tmp}" "${cfg}"
+}
+
+pin_key() { # ALIAS KEYFILE
+	local kh tmp k
+	kh="$(known_hosts)"
+	k="$(awk 'NR == 1 {print $1, $2}' "$2")"
+	[[ "${k%% *}" == ssh-mldsa44-ed25519 ]] || die "$2 is not an ssh-mldsa44-ed25519 host key"
+	touch "${kh}"
+	tmp="${kh}.new"
+	awk -v a="$1" '$1 != a' "${kh}" >"${tmp}"
+	printf '%s %s\n' "$1" "${k}" >>"${tmp}"
+	mv -f "${tmp}" "${kh}"
+}
+
+cmd_pin() {
+	local name="${1:-}" dir user host kg
+	valid_name "${name}"
+	dir="$(cmd_cidata)"
+	[[ -f "${dir}/ssh-host-key.pub" ]] || die "the stick has no ssh-host-key.pub: the install has not finished from this stick, or it ran on LXC UI OS before v0.1.9 (then: lxcos add, and check the key at the console)"
+	[[ "$(yaml_get "${dir}/user-data" 2 hostname)" == "${name}" ]] ||
+		die "this stick installed $(yaml_get "${dir}/user-data" 2 hostname), not ${name}"
+	user="$(yaml_get "${dir}/user-data" 4 user)"
+	host="${2:-${name}}"
+	pin_key "lxcui-${name}" "${dir}/ssh-host-key.pub"
+	[[ ! -f "${dir}/ssh-host-key-early-boot.pub" ]] || pin_key "lxcui-${name}-early-boot" "${dir}/ssh-host-key-early-boot.pub"
+	write_host_entry "${name}" "${host}" "${user}"
+	kg="$(find_ssh_tool ssh-keygen)" || true
+	say "pinned   lxcui-${name}: $([[ -z "${kg}" ]] || "${kg}" -l -f "${dir}/ssh-host-key.pub" | awk '{print $2}')"
+	[[ ! -f "${dir}/ssh-host-key-early-boot.pub" ]] || say "pinned   lxcui-${name}-early-boot (the disk unlock over SSH)"
+	say "machine  ${name}: ${user}@${host} (change HOST with: lxcos add ${name} HOST ${user})"
+	say "next     lxcos run ${name} lxc-uictl status"
+}
+
+cmd_add() {
+	local name="${1:-}" host="${2:-}" user="${3:-}"
+	valid_name "${name}"
+	[[ "${host}" =~ ^[A-Za-z0-9]([A-Za-z0-9.:-]*[A-Za-z0-9])?$ ]] || die "usage: lxcos add NAME HOST USER (HOST: the Tailscale name or address)"
+	[[ "${user}" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || die "user ${user:-(none)} is not a user name"
+	write_host_entry "${name}" "${host}" "${user}"
+	if ! grep -q "^lxcui-${name} " "$(known_hosts)" 2>/dev/null; then
+		say "note     no host key pinned for ${name}. Best: put the install stick in and run lxcos pin ${name}."
+		say "         Otherwise, on the machine's console, run: ssh-keygen -lf /etc/ssh/ssh_host_mldsa44_ed25519_key.pub"
+		say "         and compare it with what this prints, before you trust it:"
+		local scan
+		scan="$(dirname "$(find_ssh_tool ssh)")/ssh-keyscan"
+		say "         \"${scan}\" -t ssh-mldsa44-ed25519 ${host} | \"$(dirname "${scan}")/ssh-keygen\" -lf -"
+	fi
+	say "machine  ${name}: ${user}@${host}"
+}
+
+cmd_machines() {
+	local cfg
+	cfg="$(ssh_config)"
+	[[ -f "${cfg}" ]] || {
+		say "no machines yet"
+		return 0
+	}
+	awk '/^Host / {n = $2} /^\tHostName / {h = $2} /^\tUser / {print n "\t" $2 "@" h}' "${cfg}" | while IFS=$'\t' read -r n t; do
+		if grep -q "^lxcui-${n} " "$(known_hosts)" 2>/dev/null; then echo "${n}	${t}	host key pinned"; else echo "${n}	${t}	host key NOT pinned"; fi
+	done
+}
+
+ssh_base() { # NAME: the ssh command line, as an array in SSH_CMD
+	local ssh sock
+	ssh="$(find_ssh_tool ssh)" || die "no OpenSSH 10.6 or newer; $(install_hint)"
+	grep -q "^Host $1\$" "$(ssh_config)" 2>/dev/null || die "no machine $1; run: lxcos pin $1 (or lxcos add)"
+	SSH_CMD=("${ssh}" -F "$(ssh_config)")
+	sock="$(agent_sock)"
+	if [[ -S "${sock}" ]]; then SSH_CMD+=(-o "IdentityAgent=${sock}"); else SSH_CMD+=(-o IdentityAgent=none); fi
+}
+
+# cmd_run runs one admin command on the machine. Only the machine's admin
+# programs are allowed, always under sudo, and every word is quoted for the
+# remote shell, so an argument can never become a second command.
+cmd_run() {
+	local name="${1:-}" prog="${2:-}" remote="" a
+	valid_name "${name}"
+	shift 2 || die "usage: lxcos run NAME lxc-uictl|lxcui-update|lxcui-pqc ARGS..."
+	case "${prog}" in
+	lxc-uictl | lxcui-update | lxcui-pqc) ;;
+	*) die "lxcos run runs lxc-uictl, lxcui-update or lxcui-pqc, not ${prog}" ;;
+	esac
+	# On LXC UI OS, LXC UI is upgraded by lxcui-update, which snapshots first
+	# and rolls back; a bare lxc-uictl upgrade would skip both.
+	if [[ "${prog}" == lxc-uictl && "${1:-}" == upgrade ]]; then
+		die "on LXC UI OS, upgrade LXC UI with: lxcos run ${name} lxcui-update run (with lxc_ui=on), not lxc-uictl upgrade"
+	fi
+	ssh_base "${name}"
+	remote="sudo -n ${prog}"
+	for a in "$@"; do remote+=" $(printf '%q' "${a}")"; done
+	local rc=0
+	"${SSH_CMD[@]}" -o BatchMode=yes -- "${name}" "${remote}" || rc=$?
+	if ((rc == 255)); then
+		echo "lxcos: could not connect to ${name}. Is it on your tailnet (tailscale status)? Is your key loaded (lxcos doctor)?" >&2
+	fi
+	return "${rc}"
+}
+
+cmd_shell() {
+	local name="${1:-}"
+	valid_name "${name}"
+	ssh_base "${name}"
+	local out="" a
+	for a in "${SSH_CMD[@]}" "${name}"; do out+="$(printf '%q' "${a}") "; done
+	say "Run this in your own terminal:"
+	say "  ${out% }"
+	if grep -q "^lxcui-${name}-early-boot " "$(known_hosts)" 2>/dev/null; then
+		say "To type the disk passphrase over SSH while the machine waits at boot (on its LAN address):"
+		say "  ${out% } -o HostKeyAlias=lxcui-${name}-early-boot -o User=root -o HostName=LAN-ADDRESS -t"
+	fi
+}
+
+main "$@"

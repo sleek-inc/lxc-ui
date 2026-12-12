@@ -1,0 +1,14 @@
+{
+  "name": "lxc-ui-os",
+  "displayName": "LXC UI OS",
+  "version": "0.1.0",
+  "description": "Install LXC UI OS from your own computer (Linux, macOS or Windows) and manage the installed machine over post-quantum SSH through Tailscale.",
+  "author": {
+    "name": "sleek-inc",
+    "url": "https://github.com/sleek-inc"
+  },
+  "homepage": "https://lxc-ui.sleek-inc.app/os/",
+  "repository": "https://github.com/sleek-inc/lxc-ui",
+  "license": "MIT",
+  "keywords": ["lxc-ui", "lxc", "incus", "arch-linux", "installer", "post-quantum", "ssh", "tailscale"]
+}
