@@ -521,7 +521,7 @@ flash_linux() {
 	${runner[@]+"${runner[@]}"} sh "${tmp}" "${iso}" "${disk}" "${disk}" "${size}" "${ossl}"
 	rm -f "${tmp}"
 	command -v partprobe >/dev/null 2>&1 && { ${runner[@]+"${runner[@]}"} partprobe "${disk}" 2>/dev/null || true; }
-	command -v udevadm >/dev/null 2>&1 && udevadm settle 2>/dev/null || true
+	if command -v udevadm >/dev/null 2>&1; then udevadm settle 2>/dev/null || true; fi
 }
 
 flash_darwin() {
