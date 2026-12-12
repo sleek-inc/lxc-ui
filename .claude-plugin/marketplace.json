@@ -1,0 +1,16 @@
+{
+  "name": "lxc-ui",
+  "owner": {
+    "name": "sleek-inc",
+    "url": "https://github.com/sleek-inc"
+  },
+  "description": "Claude Code plugins for LXC UI, the multi-tenant web console for LXC containers, and LXC UI OS, the Arch Linux based image that installs it.",
+  "plugins": [
+    {
+      "name": "lxc-ui-os",
+      "source": "./plugins/lxc-ui-os",
+      "description": "Install LXC UI OS from your own computer and manage the machine over post-quantum SSH: download and verify the ISO, flash the stick, write and check the answers, keep the secrets out of the chat, then add tenants, check status and run updates.",
+      "category": "infrastructure"
+    }
+  ]
+}

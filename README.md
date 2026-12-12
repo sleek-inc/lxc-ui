@@ -64,6 +64,23 @@ From then on, administer this machine only through the lxc-ui skill and its comm
 
 When it is done, open your hostname, log in, and add your first tenant.
 
+### Or install LXC UI OS from your own computer
+
+[LXC UI OS](https://lxc-ui.sleek-inc.app/os/) installs LXC UI on bare metal or a VM from one ISO. The `lxc-ui-os` plugin for Claude Code prepares the install stick from your laptop (Linux, macOS or Windows) and then runs the machine over post-quantum SSH through Tailscale:
+
+```text
+/plugin install lxc-ui-os --marketplace sleek-inc/lxc-ui
+/lxc-ui-os:setup lab01
+```
+
+It checks your tools, makes your `ssh-mldsa44-ed25519` key, writes the install answers with you and checks them with the installer's own checks, downloads and verifies the ISO, flashes the stick after you name the disk, and pins the machine's host key after the install. The Cloudflare token, the Tailscale key and the disk passphrase never pass through the agent: you type them into one command in your own terminal, which writes them straight to the stick. With any other coding agent, paste:
+
+```text
+Set up LXC UI OS for me from this computer. Follow https://github.com/sleek-inc/lxc-ui/blob/main/plugins/lxc-ui-os/AGENTS.md exactly.
+```
+
+See [plugins/lxc-ui-os](plugins/lxc-ui-os/README.md) for what it runs and what your computer needs.
+
 ## Day to day
 
 Tenants use the web UI. You use these, in Claude Code on the host:

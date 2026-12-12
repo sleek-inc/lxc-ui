@@ -1,0 +1,16 @@
+{
+  "description": "Keeps the install secrets on an LXC UI OS stick out of the conversation: blocks reading or changing user-data on a CIDATA stick except through lxcos.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Grep|Glob|Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-secrets\""
+          }
+        ]
+      }
+    ]
+  }
+}
